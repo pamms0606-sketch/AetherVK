@@ -21,7 +21,8 @@ final class TextureImage {
     private static int texWidth = 16;
     private static int texHeight = 16;
     private static int pixelBytes = texWidth * texHeight * 4;
-    private static final int FORMAT = VK_FORMAT_R8G8B8A8_SRGB;
+    // RGBA for the CPU bridge (glReadPixels RGBA); BGRA for GPU interop (bitwise copy from the IOSurface).
+    private static int FORMAT = VK_FORMAT_R8G8B8A8_SRGB;
     private static final int FRAMES = TrianglePipeline.FRAMES;
 
     private static long image = 0L;
@@ -42,6 +43,15 @@ final class TextureImage {
     static int height() { return texHeight; }
 
     static long updateFenceTimeoutNanos() { return UPDATE_FENCE_TIMEOUT_NANOS; }
+
+    /** GPU interop: the texture is filled by an image copy from a BGRA IOSurface. Call before create(). */
+    static void useBgraFormat(boolean bgra) {
+        FORMAT = bgra ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_R8G8B8A8_SRGB;
+    }
+
+    static long image() {
+        return image;
+    }
 
     static long view() {
         return view;

@@ -114,6 +114,7 @@ public final class AetherVK {
     private void onShutdown(GameShuttingDownEvent event) {
         LOGGER.info("[AetherVK] GameShuttingDownEvent received; closing render resources.");
         try {
+            dev.aethervk.vulkan.GpuInteropBridge.closeGl();
             MinecraftFrameCapture.close(LOGGER);
         } catch (RuntimeException cleanupError) {
             LOGGER.error("[AetherVK] Could not close Minecraft OpenGL capture resources cleanly.", cleanupError);
@@ -147,7 +148,10 @@ public final class AetherVK {
             LOGGER.info("[AetherVK] Test exit: stopping Minecraft after {} s in the world.", TEST_EXIT_AFTER_SECONDS);
             Minecraft.getInstance().stop();
         }
-        if (initialized && VulkanBootstrap.isMinecraftBridgeEnabled()) {
+        if (initialized && SHOW_PROCESSED_FRAME && VulkanBootstrap.isGpuInteropActive()) {
+            // Opt-in GPU interop: capture, Vulkan processing and composition in this same frame.
+            dev.aethervk.vulkan.GpuInteropBridge.process(target, LOGGER);
+        } else if (initialized && VulkanBootstrap.isMinecraftBridgeEnabled()) {
             if (CAPTURE_WORLD_PREVIEW || SHOW_PROCESSED_FRAME) {
                 MinecraftFrameCapture.capture(target, LOGGER);
             }

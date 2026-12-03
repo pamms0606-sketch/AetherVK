@@ -93,6 +93,21 @@ public final class VulkanBootstrap {
     private static volatile long testWindow;
     /** True when VK_EXT_metal_objects is enabled on the device (opt-in GPU interop, MoltenVK). */
     private static volatile boolean metalObjectsEnabled;
+    /** VK_EXT_metal_objects is enabled and the Vulkan -> IOSurface self-test passed. */
+    private static volatile boolean gpuInteropReady;
+
+    // Package access for GpuInteropBridge (render thread only).
+    static boolean gpuInteropReady() { return gpuInteropReady; }
+    static VkDevice device() { return logicalDevice; }
+    static VkPhysicalDevice physical() { return physicalDevice; }
+    static VkQueue queue() { return graphicsQueue; }
+    static int queueFamily() { return graphicsQueueFamily; }
+    static OffscreenTarget offscreenTarget() { return offscreen; }
+
+    /** True when the opt-in GPU interop bridge should replace the CPU capture/readback path. */
+    public static boolean isGpuInteropActive() {
+        return gpuInteropReady && offscreen != null && isProcessedOutputAvailable() && !GpuInteropBridge.failed();
+    }
 
     private VulkanBootstrap() {}
 
@@ -204,8 +219,13 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
 
                 createLogicalDevice(logger, stack);
                 if (metalObjectsEnabled) {
-                    IOSurfaceInterop.selfTestVulkan(logicalDevice, physicalDevice, graphicsQueue,
-                            graphicsQueueFamily, logger);
+                    if (IOSurfaceInterop.selfTestVulkan(logicalDevice, physicalDevice, graphicsQueue,
+                            graphicsQueueFamily, logger)) {
+                        TextureImage.useBgraFormat(true);
+                        gpuInteropReady = true;
+                    } else {
+                        logger.warn("[AetherVK] GPU interop self-test failed; using the CPU bridge.");
+                    }
                 }
                 createSwapchain(logger, stack);
                 configureProcessedOutput(logger);
@@ -1146,6 +1166,7 @@ dependency.get(0)
             if (logicalDevice != null) {
                 vkDeviceWaitIdle(logicalDevice);
 
+                GpuInteropBridge.destroyVulkan(logicalDevice);
                 destroyProcessedReadbacks(logger);
                 TrianglePipeline.destroy(logicalDevice, logger);
 
@@ -1396,6 +1417,10 @@ dependency.get(0)
 
             if (pendingReadbacks[frame]) {
                 deliverReadback(frame, logger);
+            }
+            if (isGpuInteropActive()) {
+                // The interop bridge processes each frame itself at AFTER_LEVEL; nothing to do here.
+                return;
             }
 
             ByteBuffer capturedFrame = MinecraftFrameCapture.takeLatest();

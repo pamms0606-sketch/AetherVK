@@ -70,6 +70,9 @@ public final class AetherVK {
         if (CAPTURE_WORLD_PREVIEW || SHOW_PROCESSED_FRAME) {
             configureBridgeResolution();
         }
+        if (dev.aethervk.vulkan.IOSurfaceInterop.ENABLED) {
+            dev.aethervk.vulkan.IOSurfaceInterop.selfTestGl(LOGGER);
+        }
         VulkanBootstrap.initialize(LOGGER);
     }
 

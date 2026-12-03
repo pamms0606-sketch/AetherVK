@@ -60,28 +60,10 @@ import static org.lwjgl.vulkan.VK10.*;
  */
 public final class VulkanBootstrap {
     private static final AtomicBoolean STARTED = new AtomicBoolean(false);
-    private static volatile VkInstance instance;
-    private static volatile VkDevice logicalDevice;
-    private static volatile VkPhysicalDevice physicalDevice;
-    private static volatile VkQueue graphicsQueue;
-    private static volatile int graphicsQueueFamily = -1;
-    private static volatile long surface;
-    private static volatile long swapchain;
-    private static volatile long[] swapchainImages = new long[0];
-    private static volatile long[] imageViews = new long[0];
-    private static volatile long commandPool;
-    private static volatile VkCommandBuffer[] commandBuffers = new VkCommandBuffer[0];
+    private static final VulkanContext context = new VulkanContext();
+    private static final Swapchain swapchainState = new Swapchain();
+    private static final Renderer renderer = new Renderer(context, swapchainState, VulkanBootstrap::recreateSwapchain);
     private static final int MAX_FRAMES_IN_FLIGHT = TrianglePipeline.FRAMES;
-    private static volatile long[] imageAvailableSemaphores = new long[0];
-    private static volatile long[] renderFinishedSemaphores = new long[0];
-    private static volatile long[] inFlightFences = new long[0];
-    private static int currentFrame = 0;
-    private static volatile int swapchainFormat;
-    private static volatile int swapchainWidth;
-    private static volatile int swapchainHeight;
-    private static volatile long renderPass;
-    private static volatile long[] framebuffers = new long[0];
-    private static volatile long testWindow;
 
     private VulkanBootstrap() {}
 
@@ -160,16 +142,16 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
                 PointerBuffer instanceOut = stack.mallocPointer(1);
                 int createResult = vkCreateInstance(createInfo, null, instanceOut);
                 checkVk(createResult, "vkCreateInstance");
-                instance = new VkInstance(instanceOut.get(0), createInfo);
+                context.instance = new VkInstance(instanceOut.get(0), createInfo);
                 GLFW.glfwDefaultWindowHints();
                 GLFW.glfwWindowHint(GLFW.GLFW_CLIENT_API, GLFW.GLFW_NO_API);
                 GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_TRUE);
 
-                testWindow = GLFW.glfwCreateWindow(
+                context.window = GLFW.glfwCreateWindow(
                         640, 480, "AetherVK Vulkan Test", 0L, 0L
                 );
 
-                if (testWindow == 0L) {
+                if (context.window == 0L) {
                     throw new IllegalStateException(
                             "Could not create the GLFW Vulkan test window."
                     );
@@ -179,28 +161,28 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
 
                 LongBuffer surfaceOut = stack.mallocLong(1);
                 int surfaceResult = GLFWVulkan.glfwCreateWindowSurface(
-                        instance, testWindow, null, surfaceOut
+                        context.instance, context.window, null, surfaceOut
                 );
 
                 checkVk(surfaceResult, "glfwCreateWindowSurface");
-                surface = surfaceOut.get(0);
+                context.surface = surfaceOut.get(0);
                 logger.info("[AetherVK] Vulkan test surface created.");
                 logger.info("[AetherVK] Vulkan instance created.");
 
                 createLogicalDevice(logger, stack);
                 createSwapchain(logger, stack);
                 createImageViews(logger, stack);
-                DepthBuffer.create(logicalDevice, physicalDevice, swapchainWidth, swapchainHeight,
-                        swapchainImages.length);
+                DepthBuffer.create(context.logicalDevice, context.physicalDevice, swapchainState.width, swapchainState.height,
+                        swapchainState.images.length);
                 createRenderPassAndFramebuffers(logger, stack);
-                TrianglePipeline.create(logger, logicalDevice, physicalDevice, renderPass, swapchainWidth, swapchainHeight, graphicsQueue, graphicsQueueFamily);
+                TrianglePipeline.create(logger, context.logicalDevice, context.physicalDevice, renderer.renderPass, swapchainState.width, swapchainState.height, context.graphicsQueue, context.graphicsQueueFamily);
                 createCommandPoolAndBuffers(logger, stack);
                 renderAndPresentTestFrame(logger, stack);
 
                 refreshLogger = logger;
                 refreshCallback = org.lwjgl.glfw.GLFWWindowRefreshCallback.create(
                         window -> drawFrame(refreshLogger));
-                GLFW.glfwSetWindowRefreshCallback(testWindow, refreshCallback);
+                GLFW.glfwSetWindowRefreshCallback(context.window, refreshCallback);
                 logger.info("[AetherVK] Window refresh callback registered.");
             }
         } catch (Throwable error) {
@@ -251,7 +233,7 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
         // Own stack frame: enumerateDeviceExtensions allocates ~40 KB; popping it here keeps the caller's stack free.
         try (MemoryStack frame = MemoryStack.stackPush()) {
             stack = frame;
-            if (!instance.getCapabilities().VK_KHR_get_physical_device_properties2) {
+            if (!context.instance.getCapabilities().VK_KHR_get_physical_device_properties2) {
                 logger.info("[AetherVK] Driver[{}]: properties2 not enabled on instance; driver identity unavailable.", index);
                 return;
             }
@@ -291,29 +273,29 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
 
     private static void createLogicalDevice(Logger logger, MemoryStack stack) {
         IntBuffer physicalCount = stack.ints(0);
-        checkVk(vkEnumeratePhysicalDevices(instance, physicalCount, null),
+        checkVk(vkEnumeratePhysicalDevices(context.instance, physicalCount, null),
                 "vkEnumeratePhysicalDevices(count)");
         if (physicalCount.get(0) == 0) {
             throw new IllegalStateException("Vulkan loader reported zero physical devices.");
         }
 
         PointerBuffer physicalHandles = stack.mallocPointer(physicalCount.get(0));
-        checkVk(vkEnumeratePhysicalDevices(instance, physicalCount, physicalHandles),
+        checkVk(vkEnumeratePhysicalDevices(context.instance, physicalCount, physicalHandles),
                 "vkEnumeratePhysicalDevices(data)");
 
         List<DeviceCandidate> candidates = new ArrayList<>();
         for (int i = 0; i < physicalHandles.capacity(); i++) {
-            VkPhysicalDevice physicalDevice = new VkPhysicalDevice(physicalHandles.get(i), instance);
+            VkPhysicalDevice candidateDevice = new VkPhysicalDevice(physicalHandles.get(i), context.instance);
             VkPhysicalDeviceProperties properties = VkPhysicalDeviceProperties.malloc(stack);
-            vkGetPhysicalDeviceProperties(physicalDevice, properties);
+            vkGetPhysicalDeviceProperties(candidateDevice, properties);
 
-            int graphicsQueue = findPresentGraphicsQueue(physicalDevice, stack);
+            int queueFamilyIndex = findPresentGraphicsQueue(candidateDevice, stack);
             String name = properties.deviceNameString();
             logger.info("[AetherVK] Vulkan device: {} (type={}, graphicsQueue={})",
-                    name, deviceTypeName(properties.deviceType()), graphicsQueue);
-            logDriverProperties(logger, stack, physicalDevice, properties, i);
-            if (graphicsQueue >= 0) {
-                candidates.add(new DeviceCandidate(physicalDevice, name, graphicsQueue));
+                    name, deviceTypeName(properties.deviceType()), queueFamilyIndex);
+            logDriverProperties(logger, stack, candidateDevice, properties, i);
+            if (queueFamilyIndex >= 0) {
+                candidates.add(new DeviceCandidate(candidateDevice, name, queueFamilyIndex));
             }
         }
 
@@ -358,12 +340,12 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
 
         PointerBuffer deviceOut = stack.mallocPointer(1);
         checkVk(vkCreateDevice(selected.device(), deviceInfo, null, deviceOut), "vkCreateDevice");
-        logicalDevice = new VkDevice(deviceOut.get(0), selected.device(), deviceInfo);
-        physicalDevice = selected.device();
-        graphicsQueueFamily = selected.graphicsQueueFamily();
+        context.logicalDevice = new VkDevice(deviceOut.get(0), selected.device(), deviceInfo);
+        context.physicalDevice = selected.device();
+        context.graphicsQueueFamily = selected.graphicsQueueFamily();
         PointerBuffer queueOut = stack.mallocPointer(1);
-        vkGetDeviceQueue(logicalDevice, graphicsQueueFamily, 0, queueOut);
-        graphicsQueue = new VkQueue(queueOut.get(0), logicalDevice);
+        vkGetDeviceQueue(context.logicalDevice, context.graphicsQueueFamily, 0, queueOut);
+        context.graphicsQueue = new VkQueue(queueOut.get(0), context.logicalDevice);
         logger.info("[AetherVK] Graphics/present queue retrieved successfully.");
 
         logger.info("[AetherVK] Logical device created successfully on '{}'.", selected.name());
@@ -377,7 +359,7 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
 
         checkVk(
                 KHRSurface.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
-                        physicalDevice, surface, capabilities),
+                        context.physicalDevice, context.surface, capabilities),
                 "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"
         );
 
@@ -389,7 +371,7 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
         IntBuffer formatCount = stack.ints(0);
         checkVk(
                 KHRSurface.vkGetPhysicalDeviceSurfaceFormatsKHR(
-                        physicalDevice, surface, formatCount, null),
+                        context.physicalDevice, context.surface, formatCount, null),
                 "vkGetPhysicalDeviceSurfaceFormatsKHR(count)"
         );
 
@@ -402,7 +384,7 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
 
         checkVk(
                 KHRSurface.vkGetPhysicalDeviceSurfaceFormatsKHR(
-                        physicalDevice, surface, formatCount, formats),
+                        context.physicalDevice, context.surface, formatCount, formats),
                 "vkGetPhysicalDeviceSurfaceFormatsKHR(data)"
         );
 
@@ -417,6 +399,26 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
                     && candidate.colorSpace() == KHRSurface.VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
                 selectedFormat = candidate;
                 break;
+            }
+        }
+        if ("1".equals(System.getenv("AETHERVK_RESIZE_TEST")) && swapchainState.format != 0) {
+            int alternateFormat = swapchainState.format == VK_FORMAT_B8G8R8A8_SRGB
+                    ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_B8G8R8A8_SRGB;
+            boolean foundAlternate = false;
+            for (int i = 0; i < formats.capacity(); i++) {
+                VkSurfaceFormatKHR candidate = formats.get(i);
+                if (candidate.format() == alternateFormat
+                        && candidate.colorSpace() == selectedFormat.colorSpace()) {
+                    selectedFormat = candidate;
+                    foundAlternate = true;
+                    break;
+                }
+            }
+            if (foundAlternate) {
+                logger.info("[AetherVK] Resize test selected alternate supported surface format={}", alternateFormat);
+            } else {
+                logger.warn("[AetherVK] Resize test could not find alternate surface format {}; keeping format={}",
+                        alternateFormat, selectedFormat.format());
             }
         }
 
@@ -435,7 +437,7 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
         } else {
             IntBuffer width = stack.ints(0);
             IntBuffer height = stack.ints(0);
-            GLFW.glfwGetFramebufferSize(testWindow, width, height);
+            GLFW.glfwGetFramebufferSize(context.window, width, height);
 
             int actualWidth = Math.max(
                     capabilities.minImageExtent().width(),
@@ -479,7 +481,7 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
         VkSwapchainCreateInfoKHR createInfo =
                 VkSwapchainCreateInfoKHR.calloc(stack)
                         .sType$Default()
-                        .surface(surface)
+                        .surface(context.surface)
                         .minImageCount(imageCount)
                         .imageFormat(selectedFormat.format())
                         .imageColorSpace(selectedFormat.colorSpace())
@@ -496,57 +498,57 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
         LongBuffer swapchainOut = stack.mallocLong(1);
         checkVk(
                 org.lwjgl.vulkan.KHRSwapchain.vkCreateSwapchainKHR(
-                        logicalDevice, createInfo, null, swapchainOut),
+                        context.logicalDevice, createInfo, null, swapchainOut),
                 "vkCreateSwapchainKHR"
         );
-        swapchain = swapchainOut.get(0);
-        swapchainFormat = selectedFormat.format();
-        swapchainWidth = extent.width();
-        swapchainHeight = extent.height();
+        swapchainState.handle = swapchainOut.get(0);
+        swapchainState.format = selectedFormat.format();
+        swapchainState.width = extent.width();
+        swapchainState.height = extent.height();
 
 logger.info("[AetherVK] Selected swapchain format={}", selectedFormat.format());
 logger.info("[AetherVK] Selected color space={}", selectedFormat.colorSpace());
         IntBuffer actualImageCount = stack.ints(0);
         checkVk(
                 org.lwjgl.vulkan.KHRSwapchain.vkGetSwapchainImagesKHR(
-                        logicalDevice, swapchain, actualImageCount, null),
+                        context.logicalDevice, swapchainState.handle, actualImageCount, null),
                 "vkGetSwapchainImagesKHR(count)"
         );
 
         LongBuffer images = stack.mallocLong(actualImageCount.get(0));
         checkVk(
                 org.lwjgl.vulkan.KHRSwapchain.vkGetSwapchainImagesKHR(
-                        logicalDevice, swapchain, actualImageCount, images),
+                        context.logicalDevice, swapchainState.handle, actualImageCount, images),
                 "vkGetSwapchainImagesKHR(data)"
         );
 
-        swapchainImages = new long[actualImageCount.get(0)];
-        for (int i = 0; i < swapchainImages.length; i++) {
-            swapchainImages[i] = images.get(i);
+        swapchainState.images = new long[actualImageCount.get(0)];
+        for (int i = 0; i < swapchainState.images.length; i++) {
+            swapchainState.images[i] = images.get(i);
         }
 
         logger.info(
                 "[AetherVK] Swapchain created: {}x{}, format={}, images={}.",
                 extent.width(), extent.height(),
-                selectedFormat.format(), swapchainImages.length
+                selectedFormat.format(), swapchainState.images.length
         );
     }
 
 
     private static void createImageViews(Logger logger, MemoryStack stack) {
-        if (swapchainImages.length == 0) {
+        if (swapchainState.images.length == 0) {
             throw new IllegalStateException("Cannot create image views: swapchain has no images.");
         }
 
-        imageViews = new long[swapchainImages.length];
+        swapchainState.imageViews = new long[swapchainState.images.length];
 
-        for (int i = 0; i < swapchainImages.length; i++) {
+        for (int i = 0; i < swapchainState.images.length; i++) {
             VkImageViewCreateInfo viewInfo =
                     VkImageViewCreateInfo.calloc(stack)
                             .sType$Default()
-                            .image(swapchainImages[i])
+                            .image(swapchainState.images[i])
                             .viewType(VK_IMAGE_VIEW_TYPE_2D)
-                            .format(swapchainFormat)
+                            .format(swapchainState.format)
                             .components(components -> components.set(
                                     VK_COMPONENT_SWIZZLE_IDENTITY,
                                     VK_COMPONENT_SWIZZLE_IDENTITY,
@@ -563,18 +565,18 @@ logger.info("[AetherVK] Selected color space={}", selectedFormat.colorSpace());
 
             LongBuffer viewOut = stack.mallocLong(1);
             checkVk(
-                    vkCreateImageView(logicalDevice, viewInfo, null, viewOut),
+                    vkCreateImageView(context.logicalDevice, viewInfo, null, viewOut),
                     "vkCreateImageView[" + i + "]"
             );
 
-            imageViews[i] = viewOut.get(0);
+            swapchainState.imageViews[i] = viewOut.get(0);
         }
 
-        logger.info("[AetherVK] Created {} swapchain image views successfully.", imageViews.length);
+        logger.info("[AetherVK] Created {} swapchain image views successfully.", swapchainState.imageViews.length);
     }
 
     private static void createRenderPassAndFramebuffers(Logger logger, MemoryStack stack) {
-        if (imageViews.length == 0) {
+        if (swapchainState.imageViews.length == 0) {
             throw new IllegalStateException(
                     "Cannot create render pass: no swapchain image views exist."
             );
@@ -584,7 +586,7 @@ logger.info("[AetherVK] Selected color space={}", selectedFormat.colorSpace());
                 VkAttachmentDescription.calloc(2, stack);
 
         colorAttachment.get(0)
-                .format(swapchainFormat)
+                .format(swapchainState.format)
                 .samples(VK_SAMPLE_COUNT_1_BIT)
                 .loadOp(VK_ATTACHMENT_LOAD_OP_CLEAR)
                 .storeOp(VK_ATTACHMENT_STORE_OP_STORE)
@@ -640,87 +642,88 @@ dependency.get(0)
         LongBuffer renderPassOut = stack.mallocLong(1);
 
         checkVk(
-                vkCreateRenderPass(logicalDevice, renderPassInfo, null, renderPassOut),
+                vkCreateRenderPass(context.logicalDevice, renderPassInfo, null, renderPassOut),
                 "vkCreateRenderPass"
         );
 
-        renderPass = renderPassOut.get(0);
-        logger.info("[AetherVK] Render pass created successfully for format {}.", swapchainFormat);
+        renderer.renderPass = renderPassOut.get(0);
+        logger.info("[AetherVK] Render pass created successfully for format {}.", swapchainState.format);
 
         createFramebuffers(logger, stack);
     }
 
     private static void createFramebuffers(Logger logger, MemoryStack stack) {
-        if (imageViews.length == 0 || DepthBuffer.count() != imageViews.length) {
+        if (swapchainState.imageViews.length == 0 || DepthBuffer.count() != swapchainState.imageViews.length) {
             throw new IllegalStateException("Framebuffer attachments do not match swapchain images.");
         }
-        framebuffers = new long[imageViews.length];
+        renderer.framebuffers = new long[swapchainState.imageViews.length];
 
-        for (int i = 0; i < imageViews.length; i++) {
+        for (int i = 0; i < swapchainState.imageViews.length; i++) {
             VkFramebufferCreateInfo framebufferInfo =
                     VkFramebufferCreateInfo.calloc(stack)
                             .sType$Default()
-                            .renderPass(renderPass)
-                            .pAttachments(stack.longs(imageViews[i], DepthBuffer.view(i)))
-                            .width(swapchainWidth)
-                            .height(swapchainHeight)
+                            .renderPass(renderer.renderPass)
+                            .pAttachments(stack.longs(swapchainState.imageViews[i], DepthBuffer.view(i)))
+                            .width(swapchainState.width)
+                            .height(swapchainState.height)
                             .layers(1);
 
             LongBuffer framebufferOut = stack.mallocLong(1);
 
             checkVk(
                     vkCreateFramebuffer(
-                            logicalDevice, framebufferInfo, null, framebufferOut
+                            context.logicalDevice, framebufferInfo, null, framebufferOut
                     ),
                     "vkCreateFramebuffer[" + i + "]"
             );
 
-            framebuffers[i] = framebufferOut.get(0);
+            renderer.framebuffers[i] = framebufferOut.get(0);
         }
 
         logger.info(
                 "[AetherVK] Created {} framebuffers at {}x{}.",
-                framebuffers.length, swapchainWidth, swapchainHeight
+                renderer.framebuffers.length, swapchainState.width, swapchainState.height
         );
     }
 
     private static void createCommandPoolAndBuffers(Logger logger, MemoryStack stack) {
-        if (swapchainImages.length == 0) {
+        if (swapchainState.images.length == 0) {
             throw new IllegalStateException("Cannot allocate command buffers: swapchain has no images.");
         }
 
         VkCommandPoolCreateInfo poolInfo = VkCommandPoolCreateInfo.calloc(stack)
                 .sType$Default()
                 .flags(VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT)
-                .queueFamilyIndex(graphicsQueueFamily);
+                .queueFamilyIndex(context.graphicsQueueFamily);
 
         LongBuffer poolOut = stack.mallocLong(1);
         checkVk(
-                vkCreateCommandPool(logicalDevice, poolInfo, null, poolOut),
+                vkCreateCommandPool(context.logicalDevice, poolInfo, null, poolOut),
                 "vkCreateCommandPool"
         );
-        commandPool = poolOut.get(0);
+        renderer.commandPool = poolOut.get(0);
 
         VkCommandBufferAllocateInfo allocationInfo = VkCommandBufferAllocateInfo.calloc(stack)
                 .sType$Default()
-                .commandPool(commandPool)
+                .commandPool(renderer.commandPool)
                 .level(VK_COMMAND_BUFFER_LEVEL_PRIMARY)
                 .commandBufferCount(MAX_FRAMES_IN_FLIGHT);
 
         PointerBuffer commandBufferOut = stack.mallocPointer(MAX_FRAMES_IN_FLIGHT);
         checkVk(
-                vkAllocateCommandBuffers(logicalDevice, allocationInfo, commandBufferOut),
+                vkAllocateCommandBuffers(context.logicalDevice, allocationInfo, commandBufferOut),
                 "vkAllocateCommandBuffers"
         );
 
-        commandBuffers = new VkCommandBuffer[MAX_FRAMES_IN_FLIGHT];
-        for (int i = 0; i < commandBuffers.length; i++) {
-            commandBuffers[i] = new VkCommandBuffer(commandBufferOut.get(i), logicalDevice);
+        renderer.frameContexts = new FrameContext[MAX_FRAMES_IN_FLIGHT];
+        for (int i = 0; i < renderer.frameContexts.length; i++) {
+            renderer.frameContexts[i] = new FrameContext(
+                    new VkCommandBuffer(commandBufferOut.get(i), context.logicalDevice));
         }
 
         logger.info(
                 "[AetherVK] Command pool created and {} primary command buffers allocated.",
-                commandBuffers.length
+                renderer.frameContexts.length
         );
     }
 
@@ -732,59 +735,60 @@ dependency.get(0)
                 .flags(VK_FENCE_CREATE_SIGNALED_BIT);
         LongBuffer out = stack.mallocLong(1);
 
-        imageAvailableSemaphores = new long[MAX_FRAMES_IN_FLIGHT];
-        inFlightFences = new long[MAX_FRAMES_IN_FLIGHT];
+        if (renderer.frameContexts.length != MAX_FRAMES_IN_FLIGHT) {
+            throw new IllegalStateException("Frame contexts must exist before creating sync objects.");
+        }
         for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-            checkVk(vkCreateSemaphore(logicalDevice, semaphoreInfo, null, out),
+            checkVk(vkCreateSemaphore(context.logicalDevice, semaphoreInfo, null, out),
                     "vkCreateSemaphore(image available)");
-            imageAvailableSemaphores[i] = out.get(0);
-            checkVk(vkCreateFence(logicalDevice, fenceInfo, null, out),
+            renderer.frameContexts[i].imageAvailableSemaphore = out.get(0);
+            checkVk(vkCreateFence(context.logicalDevice, fenceInfo, null, out),
                     "vkCreateFence(in flight)");
-            inFlightFences[i] = out.get(0);
+            renderer.frameContexts[i].inFlightFence = out.get(0);
         }
         createRenderFinishedSemaphores(stack);
-        currentFrame = 0;
+        renderer.currentFrame = 0;
         logger.info("[AetherVK] Sync objects created for {} frames in flight.", MAX_FRAMES_IN_FLIGHT);
     }
 
     private static void createRenderFinishedSemaphores(MemoryStack stack) {
         VkSemaphoreCreateInfo semaphoreInfo = VkSemaphoreCreateInfo.calloc(stack).sType$Default();
         LongBuffer out = stack.mallocLong(1);
-        renderFinishedSemaphores = new long[swapchainImages.length];
-        for (int i = 0; i < renderFinishedSemaphores.length; i++) {
-            checkVk(vkCreateSemaphore(logicalDevice, semaphoreInfo, null, out),
+        swapchainState.renderFinishedSemaphores = new long[swapchainState.images.length];
+        for (int i = 0; i < swapchainState.renderFinishedSemaphores.length; i++) {
+            checkVk(vkCreateSemaphore(context.logicalDevice, semaphoreInfo, null, out),
                     "vkCreateSemaphore(render finished)");
-            renderFinishedSemaphores[i] = out.get(0);
+            swapchainState.renderFinishedSemaphores[i] = out.get(0);
         }
     }
 
     private static void destroyRenderFinishedSemaphores() {
-        for (long s : renderFinishedSemaphores) {
+        for (long s : swapchainState.renderFinishedSemaphores) {
             if (s != 0L) {
-                vkDestroySemaphore(logicalDevice, s, null);
+                vkDestroySemaphore(context.logicalDevice, s, null);
             }
         }
-        renderFinishedSemaphores = new long[0];
+        swapchainState.renderFinishedSemaphores = new long[0];
     }
 
     private static void renderAndPresentTestFrame(Logger logger, MemoryStack stack) {
 
-        if (commandBuffers.length == 0 || graphicsQueue == null ||
-                swapchain == 0L || renderPass == 0L) {
+        if (renderer.frameContexts.length == 0 || context.graphicsQueue == null ||
+                swapchainState.handle == 0L || renderer.renderPass == 0L) {
             throw new IllegalStateException("Vulkan rendering resources unavailable.");
         }
 
         createSyncObjects(logger, stack);
         // The fence is created signaled (for drawFrame); this first frame needs it unsignaled.
-        checkVk(vkResetFences(logicalDevice, stack.longs(inFlightFences[0])), "vkResetFences(test frame)");
+        checkVk(vkResetFences(context.logicalDevice, stack.longs(renderer.frameContexts[0].inFlightFence)), "vkResetFences(test frame)");
 
         IntBuffer imageIndex = stack.mallocInt(1);
 
         int acquireResult = org.lwjgl.vulkan.KHRSwapchain.vkAcquireNextImageKHR(
-                logicalDevice,
-                swapchain,
+                context.logicalDevice,
+                swapchainState.handle,
                 -1L,
-                imageAvailableSemaphores[0],
+                renderer.frameContexts[0].imageAvailableSemaphore,
                 0L,
                 imageIndex
         );
@@ -796,16 +800,16 @@ dependency.get(0)
             );
         }
         if (acquireResult == org.lwjgl.vulkan.KHRSwapchain.VK_SUBOPTIMAL_KHR) {
-            needRecreate = true;
+            renderer.needRecreate = true;
         }
 
         int index = imageIndex.get(0);
 
-        if (index < 0 || index >= framebuffers.length) {
+        if (index < 0 || index >= renderer.framebuffers.length) {
             throw new IllegalStateException("Acquired swapchain image index is invalid.");
         }
 
-        VkCommandBuffer commandBuffer = commandBuffers[0];
+        VkCommandBuffer commandBuffer = renderer.frameContexts[0].commandBuffer;
 
         VkCommandBufferBeginInfo beginInfo =
                 VkCommandBufferBeginInfo.calloc(stack).sType$Default();
@@ -827,14 +831,14 @@ dependency.get(0)
                 org.lwjgl.vulkan.VkRect2D.calloc(stack)
                         .offset(org.lwjgl.vulkan.VkOffset2D.calloc(stack).set(0, 0))
                         .extent(org.lwjgl.vulkan.VkExtent2D.calloc(stack)
-                                .set(swapchainWidth, swapchainHeight));
+                                .set(swapchainState.width, swapchainState.height));
 
         clearValues.get(1).depthStencil().set(1.0f, 0);
         org.lwjgl.vulkan.VkRenderPassBeginInfo renderBeginInfo =
                 org.lwjgl.vulkan.VkRenderPassBeginInfo.calloc(stack)
                         .sType$Default()
-                        .renderPass(renderPass)
-                        .framebuffer(framebuffers[index])
+                        .renderPass(renderer.renderPass)
+                        .framebuffer(renderer.framebuffers[index])
                         .renderArea(renderArea)
                         .pClearValues(clearValues);
 
@@ -856,27 +860,27 @@ dependency.get(0)
         VkSubmitInfo submitInfo = VkSubmitInfo.calloc(stack)
                 .sType$Default()
                 .waitSemaphoreCount(1)
-                .pWaitSemaphores(stack.longs(imageAvailableSemaphores[0]))
+                .pWaitSemaphores(stack.longs(renderer.frameContexts[0].imageAvailableSemaphore))
                 .pWaitDstStageMask(stack.ints(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT))
                 .pCommandBuffers(commandBufferPointers)
-                .pSignalSemaphores(stack.longs(renderFinishedSemaphores[index]));
+                .pSignalSemaphores(stack.longs(swapchainState.renderFinishedSemaphores[index]));
 
         checkVk(
-                vkQueueSubmit(graphicsQueue, submitInfo, inFlightFences[0]),
+                vkQueueSubmit(context.graphicsQueue, submitInfo, renderer.frameContexts[0].inFlightFence),
                 "vkQueueSubmit(render)"
         );
-        checkVk(vkQueueWaitIdle(graphicsQueue), "vkQueueWaitIdle(before present)");
+        checkVk(vkQueueWaitIdle(context.graphicsQueue), "vkQueueWaitIdle(before present)");
         org.lwjgl.vulkan.VkPresentInfoKHR presentInfo =
                 org.lwjgl.vulkan.VkPresentInfoKHR.calloc(stack)
                         .sType$Default()
-                        .pWaitSemaphores(stack.longs(renderFinishedSemaphores[index]))
+                        .pWaitSemaphores(stack.longs(swapchainState.renderFinishedSemaphores[index]))
                         .swapchainCount(1)
-                        .pSwapchains(stack.longs(swapchain))
+                        .pSwapchains(stack.longs(swapchainState.handle))
                         .pImageIndices(stack.ints(index));
 
         int presentResult =
                 org.lwjgl.vulkan.KHRSwapchain.vkQueuePresentKHR(
-                        graphicsQueue,
+                        context.graphicsQueue,
                         presentInfo
                 );
         if (presentResult != VK_SUCCESS &&
@@ -886,20 +890,20 @@ dependency.get(0)
             );
         }
         if (presentResult == org.lwjgl.vulkan.KHRSwapchain.VK_SUBOPTIMAL_KHR) {
-            needRecreate = true;
+            renderer.needRecreate = true;
         }
 
         checkVk(
                 vkWaitForFences(
-                        logicalDevice,
-                        stack.longs(inFlightFences[0]),
+                        context.logicalDevice,
+                        stack.longs(renderer.frameContexts[0].inFlightFence),
                         true,
                         -1L
                 ),
                 "vkWaitForFences(render)"
         );
 
-        checkVk(vkQueueWaitIdle(graphicsQueue), "vkQueueWaitIdle(present)");
+        checkVk(vkQueueWaitIdle(context.graphicsQueue), "vkQueueWaitIdle(present)");
 
         logger.info("[AetherVK] First Vulkan clear frame rendered and presented successfully.");
     }
@@ -921,7 +925,7 @@ dependency.get(0)
             IntBuffer presentationSupport = stack.ints(VK_FALSE);
             checkVk(
                     KHRSurface.vkGetPhysicalDeviceSurfaceSupportKHR(
-                            device, i, surface, presentationSupport),
+                            device, i, context.surface, presentationSupport),
                     "vkGetPhysicalDeviceSurfaceSupportKHR"
             );
 
@@ -966,58 +970,58 @@ dependency.get(0)
         try (MemoryStack stack = MemoryStack.stackPush()) {
             IntBuffer w = stack.ints(0);
             IntBuffer h = stack.ints(0);
-            GLFW.glfwGetFramebufferSize(testWindow, w, h);
+            GLFW.glfwGetFramebufferSize(context.window, w, h);
             if (w.get(0) <= 0 || h.get(0) <= 0) {
                 return;
             }
 
-            vkDeviceWaitIdle(logicalDevice);
-            int previousFormat = swapchainFormat;
+            vkDeviceWaitIdle(context.logicalDevice);
+            int previousFormat = swapchainState.format;
             destroyRenderFinishedSemaphores();
 
-            for (long fb : framebuffers) {
+            for (long fb : renderer.framebuffers) {
                 if (fb != 0L) {
-                    vkDestroyFramebuffer(logicalDevice, fb, null);
+                    vkDestroyFramebuffer(context.logicalDevice, fb, null);
                 }
             }
-            framebuffers = new long[0];
+            renderer.framebuffers = new long[0];
 
-            for (long view : imageViews) {
+            for (long view : swapchainState.imageViews) {
                 if (view != 0L) {
-                    vkDestroyImageView(logicalDevice, view, null);
+                    vkDestroyImageView(context.logicalDevice, view, null);
                 }
             }
-            imageViews = new long[0];
+            swapchainState.imageViews = new long[0];
 
-            DepthBuffer.destroy(logicalDevice);
+            DepthBuffer.destroy(context.logicalDevice);
 
-            if (swapchain != 0L) {
-                org.lwjgl.vulkan.KHRSwapchain.vkDestroySwapchainKHR(logicalDevice, swapchain, null);
-                swapchain = 0L;
+            if (swapchainState.handle != 0L) {
+                org.lwjgl.vulkan.KHRSwapchain.vkDestroySwapchainKHR(context.logicalDevice, swapchainState.handle, null);
+                swapchainState.handle = 0L;
             }
-            swapchainImages = new long[0];
+            swapchainState.images = new long[0];
 
             createSwapchain(logger, stack);
             createImageViews(logger, stack);
             createRenderFinishedSemaphores(stack);
-            DepthBuffer.create(logicalDevice, physicalDevice, swapchainWidth, swapchainHeight,
-                    swapchainImages.length);
+            DepthBuffer.create(context.logicalDevice, context.physicalDevice, swapchainState.width, swapchainState.height,
+                    swapchainState.images.length);
 
-            if (swapchainFormat != previousFormat) {
-                TrianglePipeline.destroy(logicalDevice);
-                if (renderPass != 0L) {
-                    vkDestroyRenderPass(logicalDevice, renderPass, null);
-                    renderPass = 0L;
+            if (swapchainState.format != previousFormat) {
+                TrianglePipeline.destroy(context.logicalDevice);
+                if (renderer.renderPass != 0L) {
+                    vkDestroyRenderPass(context.logicalDevice, renderer.renderPass, null);
+                    renderer.renderPass = 0L;
                 }
                 createRenderPassAndFramebuffers(logger, stack);
-                TrianglePipeline.create(logger, logicalDevice, physicalDevice, renderPass,
-                        swapchainWidth, swapchainHeight, graphicsQueue, graphicsQueueFamily);
+                TrianglePipeline.create(logger, context.logicalDevice, context.physicalDevice, renderer.renderPass,
+                        swapchainState.width, swapchainState.height, context.graphicsQueue, context.graphicsQueueFamily);
             } else {
                 createFramebuffers(logger, stack);
             }
 
-            TrianglePipeline.setExtent(swapchainWidth, swapchainHeight);
-            logger.info("[AetherVK] Swapchain recreated at {}x{}.", swapchainWidth, swapchainHeight);
+            TrianglePipeline.setExtent(swapchainState.width, swapchainState.height);
+            logger.info("[AetherVK] Swapchain recreated at {}x{}.", swapchainState.width, swapchainState.height);
         }
     }
 
@@ -1025,9 +1029,16 @@ dependency.get(0)
 
     /** Standalone only: true while the test window exists, was not asked to close, and drawing has not failed. */
     public static boolean isRunning() {
-        long window = testWindow;
-        return STARTED.get() && !shuttingDown && !drawFailed && window != 0L
+        long window = context.window;
+        return STARTED.get() && !shuttingDown && !renderer.drawFailed && window != 0L
                 && !GLFW.glfwWindowShouldClose(window);
+    }
+
+    /** Requests a GLFW resize for the standalone swapchain validation run. */
+    public static void resizeWindowForTest(int width, int height) {
+        if (context.window != 0L && width > 0 && height > 0) {
+            GLFW.glfwSetWindowSize(context.window, width, height);
+        }
     }
 
     public static void shutdown(Logger logger) {
@@ -1035,7 +1046,7 @@ dependency.get(0)
             return;
         }
         shuttingDown = true;
-        drawFailed = true;
+        renderer.drawFailed = true;
         logger.info("[AetherVK] Shutting down Vulkan resources.");
         destroyQuietly(logger);
         logger.info("[AetherVK] Vulkan shutdown complete.");
@@ -1043,246 +1054,88 @@ dependency.get(0)
 
     private static void destroyQuietly(Logger logger) {
         try {
-            if (logicalDevice != null) {
-                vkDeviceWaitIdle(logicalDevice);
+            if (context.logicalDevice != null) {
+                vkDeviceWaitIdle(context.logicalDevice);
 
-                TrianglePipeline.destroy(logicalDevice);
+                TrianglePipeline.destroy(context.logicalDevice);
 
-                for (long f : inFlightFences) {
-                    if (f != 0L) {
-                        vkDestroyFence(logicalDevice, f, null);
+                for (FrameContext frame : renderer.frameContexts) {
+                    if (frame.inFlightFence != 0L) {
+                        vkDestroyFence(context.logicalDevice, frame.inFlightFence, null);
+                    }
+                    if (frame.imageAvailableSemaphore != 0L) {
+                        vkDestroySemaphore(context.logicalDevice, frame.imageAvailableSemaphore, null);
                     }
                 }
-                inFlightFences = new long[0];
-
-                for (long s : imageAvailableSemaphores) {
-                    if (s != 0L) {
-                        vkDestroySemaphore(logicalDevice, s, null);
-                    }
-                }
-                imageAvailableSemaphores = new long[0];
+                renderer.frameContexts = new FrameContext[0];
 
                 destroyRenderFinishedSemaphores();
 
-                for (int i = 0; i < framebuffers.length; i++) {
-                    if (framebuffers[i] != 0L) {
-                        vkDestroyFramebuffer(logicalDevice, framebuffers[i], null);
+                for (int i = 0; i < renderer.framebuffers.length; i++) {
+                    if (renderer.framebuffers[i] != 0L) {
+                        vkDestroyFramebuffer(context.logicalDevice, renderer.framebuffers[i], null);
                     }
                 }
-                framebuffers = new long[0];
+                renderer.framebuffers = new long[0];
 
-                DepthBuffer.destroy(logicalDevice);
+                DepthBuffer.destroy(context.logicalDevice);
 
-                if (renderPass != 0L) {
-                    vkDestroyRenderPass(logicalDevice, renderPass, null);
-                    renderPass = 0L;
+                if (renderer.renderPass != 0L) {
+                    vkDestroyRenderPass(context.logicalDevice, renderer.renderPass, null);
+                    renderer.renderPass = 0L;
                 }
 
-                if (commandPool != 0L) {
-                    vkDestroyCommandPool(logicalDevice, commandPool, null);
-                    commandPool = 0L;
-                    commandBuffers = new VkCommandBuffer[0];
+                if (renderer.commandPool != 0L) {
+                    vkDestroyCommandPool(context.logicalDevice, renderer.commandPool, null);
+                    renderer.commandPool = 0L;
+                    renderer.frameContexts = new FrameContext[0];
                 }
 
-                for (int i = 0; i < imageViews.length; i++) {
-                    if (imageViews[i] != 0L) {
-                        vkDestroyImageView(logicalDevice, imageViews[i], null);
+                for (int i = 0; i < swapchainState.imageViews.length; i++) {
+                    if (swapchainState.imageViews[i] != 0L) {
+                        vkDestroyImageView(context.logicalDevice, swapchainState.imageViews[i], null);
                     }
                 }
-                imageViews = new long[0];
+                swapchainState.imageViews = new long[0];
 
-                if (swapchain != 0L) {
+                if (swapchainState.handle != 0L) {
                     org.lwjgl.vulkan.KHRSwapchain.vkDestroySwapchainKHR(
-                            logicalDevice, swapchain, null
+                            context.logicalDevice, swapchainState.handle, null
                     );
-                    swapchain = 0L;
+                    swapchainState.handle = 0L;
                 }
-                swapchainImages = new long[0];
+                swapchainState.images = new long[0];
 
-                vkDestroyDevice(logicalDevice, null);
-                logicalDevice = null;
+                vkDestroyDevice(context.logicalDevice, null);
+                context.logicalDevice = null;
             }
-            if (surface != 0L && instance != null) {
-                KHRSurface.vkDestroySurfaceKHR(instance, surface, null);
-                surface = 0L;
+            if (context.surface != 0L && context.instance != null) {
+                KHRSurface.vkDestroySurfaceKHR(context.instance, context.surface, null);
+                context.surface = 0L;
             }
-            if (testWindow != 0L) {
-                GLFW.glfwSetWindowRefreshCallback(testWindow, null);
+            if (context.window != 0L) {
+                GLFW.glfwSetWindowRefreshCallback(context.window, null);
                 if (refreshCallback != null) {
                     refreshCallback.free();
                     refreshCallback = null;
                 }
-                GLFW.glfwDestroyWindow(testWindow);
-                testWindow = 0L;
+                GLFW.glfwDestroyWindow(context.window);
+                context.window = 0L;
             }
-            if (instance != null) {
-                vkDestroyInstance(instance, null);
-                instance = null;
+            if (context.instance != null) {
+                vkDestroyInstance(context.instance, null);
+                context.instance = null;
             }
         } catch (Throwable cleanupError) {
             logger.warn("[AetherVK] Error while cleaning up Vulkan bootstrap resources.", cleanupError);
         }
     }
 
-    private static long frameCounter = 0L;
-    private static boolean drawFailed = false;
-    private static boolean needRecreate = false;
     private static Logger refreshLogger;
     private static org.lwjgl.glfw.GLFWWindowRefreshCallback refreshCallback;
-    private static int lastFbW = 0;
-    private static int lastFbH = 0;
 
-    public static void drawFrame(Logger logger) {
-        if (drawFailed || logicalDevice == null || graphicsQueue == null || swapchain == 0L
-                || renderPass == 0L || commandBuffers.length < MAX_FRAMES_IN_FLIGHT
-                || inFlightFences.length != MAX_FRAMES_IN_FLIGHT
-                || imageAvailableSemaphores.length != MAX_FRAMES_IN_FLIGHT
-                || renderFinishedSemaphores.length != swapchainImages.length) {
-            return;
-        }
-
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            IntBuffer fbw = stack.ints(0);
-            IntBuffer fbh = stack.ints(0);
-            GLFW.glfwGetFramebufferSize(testWindow, fbw, fbh);
-            if (fbw.get(0) <= 0 || fbh.get(0) <= 0) {
-                return;
-            }
-            if (lastFbW == 0) {
-                lastFbW = fbw.get(0);
-                lastFbH = fbh.get(0);
-            }
-            if (needRecreate || fbw.get(0) != lastFbW || fbh.get(0) != lastFbH) {
-                lastFbW = fbw.get(0);
-                lastFbH = fbh.get(0);
-                needRecreate = false;
-                recreateSwapchain(logger);
-                return;
-            }
-
-            int frame = currentFrame;
-
-            // Wait only until the GPU has finished the frame that used this slot last time.
-            int fenceWait = vkWaitForFences(logicalDevice, stack.longs(inFlightFences[frame]), true, 1_000_000_000L);
-            if (fenceWait == VK_TIMEOUT) {
-                return;
-            }
-            checkVk(fenceWait, "vkWaitForFences(frame)");
-
-            IntBuffer imageIndex = stack.mallocInt(1);
-            int acquire = org.lwjgl.vulkan.KHRSwapchain.vkAcquireNextImageKHR(
-                    logicalDevice, swapchain, 20_000_000L,
-                    imageAvailableSemaphores[frame], 0L, imageIndex);
-
-            if (acquire == org.lwjgl.vulkan.KHRSwapchain.VK_ERROR_OUT_OF_DATE_KHR) {
-                needRecreate = true;
-                return;
-            }
-            if (acquire == VK_TIMEOUT || acquire == VK_NOT_READY) {
-                return;
-            }
-            if (acquire != VK_SUCCESS
-                    && acquire != org.lwjgl.vulkan.KHRSwapchain.VK_SUBOPTIMAL_KHR) {
-                logger.warn("[AetherVK] drawFrame stopped: vkAcquireNextImageKHR returned {} (swapchain recreation is not implemented yet).", acquire);
-                drawFailed = true;
-                return;
-            }
-            if (acquire == org.lwjgl.vulkan.KHRSwapchain.VK_SUBOPTIMAL_KHR) {
-                needRecreate = true;
-            }
-
-            int index = imageIndex.get(0);
-            if (index < 0 || index >= framebuffers.length) {
-                logger.warn("[AetherVK] drawFrame stopped: invalid image index {}.", index);
-                drawFailed = true;
-                return;
-            }
-
-            VkCommandBuffer cb = commandBuffers[frame];
-            checkVk(vkResetCommandBuffer(cb, 0), "vkResetCommandBuffer(frame)");
-
-            VkCommandBufferBeginInfo beginInfo =
-                    VkCommandBufferBeginInfo.calloc(stack).sType$Default();
-            checkVk(vkBeginCommandBuffer(cb, beginInfo), "vkBeginCommandBuffer(frame)");
-
-            double phase = (System.nanoTime() % 2_000_000_000L) / 2_000_000_000.0;
-            float red = 0.5f + 0.5f * (float) Math.sin(phase * 2.0 * Math.PI);
-
-            org.lwjgl.vulkan.VkClearValue.Buffer clearValues =
-                    org.lwjgl.vulkan.VkClearValue.calloc(2, stack);
-            clearValues.get(0).color()
-                    .float32(0, red)
-                    .float32(1, 0.0f)
-                    .float32(2, 0.0f)
-                    .float32(3, 1.0f);
-
-            org.lwjgl.vulkan.VkRect2D renderArea =
-                    org.lwjgl.vulkan.VkRect2D.calloc(stack)
-                            .offset(org.lwjgl.vulkan.VkOffset2D.calloc(stack).set(0, 0))
-                            .extent(org.lwjgl.vulkan.VkExtent2D.calloc(stack)
-                                    .set(swapchainWidth, swapchainHeight));
-
-            clearValues.get(1).depthStencil().set(1.0f, 0);
-        org.lwjgl.vulkan.VkRenderPassBeginInfo renderBeginInfo =
-                    org.lwjgl.vulkan.VkRenderPassBeginInfo.calloc(stack)
-                            .sType$Default()
-                            .renderPass(renderPass)
-                            .framebuffer(framebuffers[index])
-                            .renderArea(renderArea)
-                            .pClearValues(clearValues);
-
-            vkCmdBeginRenderPass(cb, renderBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
-            TrianglePipeline.record(cb, (float) ((System.nanoTime() % 6_000_000_000L) / 6_000_000_000.0 * 2.0 * Math.PI), frame);
-            vkCmdEndRenderPass(cb);
-            checkVk(vkEndCommandBuffer(cb), "vkEndCommandBuffer(frame)");
-
-            PointerBuffer cbs = stack.mallocPointer(1);
-            cbs.put(cb.address()).flip();
-
-            VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
-                    .sType$Default()
-                    .waitSemaphoreCount(1)
-                    .pWaitSemaphores(stack.longs(imageAvailableSemaphores[frame]))
-                    .pWaitDstStageMask(stack.ints(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT))
-                    .pCommandBuffers(cbs)
-                    .pSignalSemaphores(stack.longs(renderFinishedSemaphores[index]));
-
-            checkVk(vkResetFences(logicalDevice, stack.longs(inFlightFences[frame])), "vkResetFences(frame)");
-            checkVk(vkQueueSubmit(graphicsQueue, submit, inFlightFences[frame]), "vkQueueSubmit(frame)");
-            currentFrame = (frame + 1) % MAX_FRAMES_IN_FLIGHT;
-
-            org.lwjgl.vulkan.VkPresentInfoKHR present =
-                    org.lwjgl.vulkan.VkPresentInfoKHR.calloc(stack)
-                            .sType$Default()
-                            .pWaitSemaphores(stack.longs(renderFinishedSemaphores[index]))
-                            .swapchainCount(1)
-                            .pSwapchains(stack.longs(swapchain))
-                            .pImageIndices(stack.ints(index));
-
-            int presentResult =
-                    org.lwjgl.vulkan.KHRSwapchain.vkQueuePresentKHR(graphicsQueue, present);
-            if (presentResult == org.lwjgl.vulkan.KHRSwapchain.VK_ERROR_OUT_OF_DATE_KHR) {
-                needRecreate = true;
-                return;
-            }
-            if (presentResult == org.lwjgl.vulkan.KHRSwapchain.VK_SUBOPTIMAL_KHR) {
-                needRecreate = true;
-            }
-            if (presentResult != VK_SUCCESS
-                    && presentResult != org.lwjgl.vulkan.KHRSwapchain.VK_SUBOPTIMAL_KHR) {
-                logger.warn("[AetherVK] drawFrame stopped: vkQueuePresentKHR returned {}.", presentResult);
-                drawFailed = true;
-                return;
-            }
-
-            frameCounter++;
-            if (frameCounter == 1 || frameCounter % 100 == 0) {
-                logger.info("[AetherVK] Frame {} drawn.", frameCounter);
-            }
-        } catch (Throwable error) {
-            logger.warn("[AetherVK] drawFrame stopped after an error.", error);
-            drawFailed = true;
-        }
+    public static boolean drawFrame(Logger logger) {
+        return renderer.drawFrame(logger);
     }
 
 

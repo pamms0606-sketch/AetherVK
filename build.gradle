@@ -45,6 +45,14 @@ dependencies {
 runs {
     configureEach {
         systemProperty 'forge.logging.console.level', 'info'
+        systemProperty 'aethervk.captureMinecraftFrame',
+                System.getProperty('aethervk.captureMinecraftFrame', 'false')
+        systemProperty 'aethervk.showProcessedMinecraftFrame',
+                System.getProperty('aethervk.showProcessedMinecraftFrame', 'false')
+        systemProperty 'aethervk.textureUploadFenceTimeoutNanos',
+                System.getProperty('aethervk.textureUploadFenceTimeoutNanos', '250000000')
+        systemProperty 'aethervk.inspectShaderPack',
+                System.getProperty('aethervk.inspectShaderPack', '')
         workingDirectory project.layout.projectDirectory.dir('run').dir(name)
         modSource project.sourceSets.main
 
@@ -53,7 +61,13 @@ runs {
             runtime "org.lwjgl:lwjgl-vulkan:${lwjglVersion}:${lwjglClassifier}"
         }
     }
-    client {}
+    client {
+        def quickPlayWorld = providers.gradleProperty('aethervk.quickPlayWorld')
+        if (quickPlayWorld.isPresent()) {
+            argument '--quickPlaySingleplayer'
+            argument quickPlayWorld.get()
+        }
+    }
     server { argument '--nogui' }
 }
 

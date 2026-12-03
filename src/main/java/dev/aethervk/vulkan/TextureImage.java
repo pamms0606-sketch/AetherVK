@@ -1,5 +1,6 @@
 package dev.aethervk.vulkan;
 
+import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
 import java.util.Random;
 
@@ -7,19 +8,39 @@ import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.*;
+import org.slf4j.Logger;
 
 import static org.lwjgl.vulkan.VK10.*;
 
 final class TextureImage {
-    private static final int SIZE = 16;
+    private static final boolean MINECRAFT_PREVIEW_ENABLED = Boolean.getBoolean("aethervk.showProcessedMinecraftFrame")
+            || Boolean.getBoolean("aethervk.captureMinecraftFrame");
+    private static final long UPDATE_FENCE_TIMEOUT_NANOS = Math.max(1L,
+            Long.getLong("aethervk.textureUploadFenceTimeoutNanos", 250_000_000L));
+    private static final int WIDTH = MINECRAFT_PREVIEW_ENABLED ? MinecraftFrameCapture.WIDTH : 16;
+    private static final int HEIGHT = MINECRAFT_PREVIEW_ENABLED ? MinecraftFrameCapture.HEIGHT : 16;
+    private static final int PIXEL_BYTES = WIDTH * HEIGHT * 4;
     private static final int FORMAT = VK_FORMAT_R8G8B8A8_SRGB;
+    private static final int FRAMES = TrianglePipeline.FRAMES;
 
     private static long image = 0L;
     private static long memory = 0L;
     private static long view = 0L;
     private static long sampler = 0L;
+    private static long[] updateBuffers = new long[0];
+    private static long[] updateMemories = new long[0];
+    private static long[] updateMappeds = new long[0];
+    private static long[] updateCommandPools = new long[0];
+    private static long[] updateFences = new long[0];
+    private static VkCommandBuffer[] updateCommandBuffers = new VkCommandBuffer[0];
 
     private TextureImage() {}
+
+    static int width() { return WIDTH; }
+
+    static int height() { return HEIGHT; }
+
+    static long updateFenceTimeoutNanos() { return UPDATE_FENCE_TIMEOUT_NANOS; }
 
     static long view() {
         return view;
@@ -44,37 +65,46 @@ final class TextureImage {
         return -1;
     }
 
-    private static int clamp(int v) {
-        return Math.max(0, Math.min(255, v));
-    }
-
     private static byte[] generatePixels() {
-        byte[] px = new byte[SIZE * SIZE * 4];
-        Random rnd = new Random(42);
-        for (int y = 0; y < SIZE; y++) {
-            for (int x = 0; x < SIZE; x++) {
-                int base = 90 + rnd.nextInt(40);
-                int r = base + 30;
-                int g = base;
-                int b = base - 40;
-                if (x == 0 || y == 0 || x == SIZE - 1 || y == SIZE - 1) {
-                    r = r * 6 / 10;
-                    g = g * 6 / 10;
-                    b = b * 6 / 10;
+        byte[] px = new byte[PIXEL_BYTES];
+        for (int y = 0; y < HEIGHT; y++) {
+            for (int x = 0; x < WIDTH; x++) {
+                int i = (y * WIDTH + x) * 4;
+                if (MINECRAFT_PREVIEW_ENABLED) {
+                    boolean checker = ((x / 40) + (y / 30)) % 2 == 0;
+                    px[i] = (byte) (checker ? 96 : 32);
+                    px[i + 1] = (byte) (checker ? 24 : 8);
+                    px[i + 2] = (byte) (checker ? 20 : 4);
+                } else {
+                    Random random = PIXEL_RANDOM;
+                    int base = 90 + random.nextInt(40);
+                    int red = base + 30;
+                    int green = base;
+                    int blue = base - 40;
+                    if (x == 0 || y == 0 || x == WIDTH - 1 || y == HEIGHT - 1) {
+                        red = red * 6 / 10;
+                        green = green * 6 / 10;
+                        blue = blue * 6 / 10;
+                    }
+                    if (x < 4 && y < 4) {
+                        red = 255;
+                        green = 0;
+                        blue = 0;
+                    }
+                    px[i] = (byte) clamp(red);
+                    px[i + 1] = (byte) clamp(green);
+                    px[i + 2] = (byte) clamp(blue);
                 }
-                if (x < 4 && y < 4) {
-                    r = 255;
-                    g = 0;
-                    b = 0;
-                }
-                int i = (y * SIZE + x) * 4;
-                px[i] = (byte) clamp(r);
-                px[i + 1] = (byte) clamp(g);
-                px[i + 2] = (byte) clamp(b);
                 px[i + 3] = (byte) 255;
             }
         }
         return px;
+    }
+
+    private static final Random PIXEL_RANDOM = new Random(42);
+
+    private static int clamp(int value) {
+        return Math.max(0, Math.min(255, value));
     }
 
     static void create(VkDevice device, VkPhysicalDevice physical, VkQueue queue, int queueFamily) {
@@ -125,7 +155,7 @@ final class TextureImage {
                     .usage(VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)
                     .sharingMode(VK_SHARING_MODE_EXCLUSIVE)
                     .initialLayout(VK_IMAGE_LAYOUT_UNDEFINED);
-            imageInfo.extent().set(SIZE, SIZE, 1);
+            imageInfo.extent().set(WIDTH, HEIGHT, 1);
             check(vkCreateImage(device, imageInfo, null, out), "vkCreateImage(texture)");
             image = out.get(0);
 
@@ -190,7 +220,7 @@ final class TextureImage {
                     .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
                     .mipLevel(0).baseArrayLayer(0).layerCount(1);
             region.get(0).imageOffset().set(0, 0, 0);
-            region.get(0).imageExtent().set(SIZE, SIZE, 1);
+            region.get(0).imageExtent().set(WIDTH, HEIGHT, 1);
             vkCmdCopyBufferToImage(cb, stagingBuffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
 
             barrier.get(0)
@@ -243,17 +273,187 @@ final class TextureImage {
                     .unnormalizedCoordinates(false);
             check(vkCreateSampler(device, samplerInfo, null, out), "vkCreateSampler");
             sampler = out.get(0);
+
+            if (MINECRAFT_PREVIEW_ENABLED) {
+                createUpdateResources(device, physical, queueFamily, stack);
+            }
         }
     }
 
-    static void destroy(VkDevice device) {
+    private static void createUpdateResources(VkDevice device, VkPhysicalDevice physical,
+                                              int queueFamily, MemoryStack stack) {
+        updateBuffers = new long[FRAMES];
+        updateMemories = new long[FRAMES];
+        updateMappeds = new long[FRAMES];
+        updateCommandPools = new long[FRAMES];
+        updateFences = new long[FRAMES];
+        updateCommandBuffers = new VkCommandBuffer[FRAMES];
+        LongBuffer out = stack.mallocLong(1);
+        VkBufferCreateInfo bufferInfo = VkBufferCreateInfo.calloc(stack)
+                .sType$Default()
+                .size(PIXEL_BYTES)
+                .usage(VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+                .sharingMode(VK_SHARING_MODE_EXCLUSIVE);
+        VkPhysicalDeviceMemoryProperties properties = VkPhysicalDeviceMemoryProperties.malloc(stack);
+        vkGetPhysicalDeviceMemoryProperties(physical, properties);
+        VkCommandPoolCreateInfo poolInfo = VkCommandPoolCreateInfo.calloc(stack)
+                .sType$Default()
+                .flags(VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT)
+                .queueFamilyIndex(queueFamily);
+        VkFenceCreateInfo fenceInfo = VkFenceCreateInfo.calloc(stack)
+                .sType$Default().flags(VK_FENCE_CREATE_SIGNALED_BIT);
+
+        for (int frame = 0; frame < FRAMES; frame++) {
+            check(vkCreateBuffer(device, bufferInfo, null, out), "vkCreateBuffer(frame upload)");
+            updateBuffers[frame] = out.get(0);
+            VkMemoryRequirements requirements = VkMemoryRequirements.malloc(stack);
+            vkGetBufferMemoryRequirements(device, updateBuffers[frame], requirements);
+            int memoryType = findMemoryType(properties, requirements.memoryTypeBits(),
+                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            if (memoryType < 0) {
+                throw new IllegalStateException("No host-visible coherent memory for the frame upload buffer.");
+            }
+            VkMemoryAllocateInfo allocation = VkMemoryAllocateInfo.calloc(stack)
+                    .sType$Default().allocationSize(requirements.size()).memoryTypeIndex(memoryType);
+            check(vkAllocateMemory(device, allocation, null, out), "vkAllocateMemory(frame upload)");
+            updateMemories[frame] = out.get(0);
+            check(vkBindBufferMemory(device, updateBuffers[frame], updateMemories[frame], 0L),
+                    "vkBindBufferMemory(frame upload)");
+            PointerBuffer mapped = stack.mallocPointer(1);
+            check(vkMapMemory(device, updateMemories[frame], 0L, PIXEL_BYTES, 0, mapped),
+                    "vkMapMemory(frame upload)");
+            updateMappeds[frame] = mapped.get(0);
+
+            check(vkCreateCommandPool(device, poolInfo, null, out), "vkCreateCommandPool(frame upload)");
+            updateCommandPools[frame] = out.get(0);
+            VkCommandBufferAllocateInfo commandInfo = VkCommandBufferAllocateInfo.calloc(stack)
+                    .sType$Default().commandPool(updateCommandPools[frame])
+                    .level(VK_COMMAND_BUFFER_LEVEL_PRIMARY).commandBufferCount(1);
+            PointerBuffer commandOut = stack.mallocPointer(1);
+            check(vkAllocateCommandBuffers(device, commandInfo, commandOut),
+                    "vkAllocateCommandBuffers(frame upload)");
+            updateCommandBuffers[frame] = new VkCommandBuffer(commandOut.get(0), device);
+            check(vkCreateFence(device, fenceInfo, null, out), "vkCreateFence(frame upload)");
+            updateFences[frame] = out.get(0);
+        }
+    }
+
+    static void updatePixels(VkDevice device, VkQueue queue, ByteBuffer pixels, int frame) {
+        if (pixels == null || pixels.remaining() != PIXEL_BYTES || frame < 0 || frame >= FRAMES
+                || updateMappeds.length != FRAMES || updateCommandBuffers.length != FRAMES) {
+            throw new IllegalArgumentException("Minecraft preview pixels have the wrong size or upload resources are unavailable.");
+        }
+
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            int fenceResult = vkWaitForFences(device, stack.longs(updateFences[frame]), true,
+                    UPDATE_FENCE_TIMEOUT_NANOS);
+            if (fenceResult == VK_TIMEOUT) {
+                throw new TextureUploadTimeoutException("Texture upload fence timed out after "
+                        + UPDATE_FENCE_TIMEOUT_NANOS + " ns.");
+            }
+            check(fenceResult, "vkWaitForFences(frame upload)");
+            MemoryUtil.memCopy(MemoryUtil.memAddress(pixels), updateMappeds[frame], PIXEL_BYTES);
+            VkCommandBuffer updateCommandBuffer = updateCommandBuffers[frame];
+            check(vkResetCommandBuffer(updateCommandBuffer, 0), "vkResetCommandBuffer(texture update)");
+            VkCommandBufferBeginInfo beginInfo = VkCommandBufferBeginInfo.calloc(stack)
+                    .sType$Default()
+                    .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+            check(vkBeginCommandBuffer(updateCommandBuffer, beginInfo), "vkBeginCommandBuffer(texture update)");
+
+            VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
+            barrier.get(0)
+                    .sType$Default()
+                    .oldLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                    .newLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                    .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .image(image)
+                    .srcAccessMask(VK_ACCESS_SHADER_READ_BIT)
+                    .dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT);
+            barrier.get(0).subresourceRange()
+                    .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                    .baseMipLevel(0).levelCount(1)
+                    .baseArrayLayer(0).layerCount(1);
+            vkCmdPipelineBarrier(updateCommandBuffer,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    0, null, null, barrier);
+
+            VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack);
+            region.get(0)
+                    .bufferOffset(0L)
+                    .bufferRowLength(0)
+                    .bufferImageHeight(0);
+            region.get(0).imageSubresource()
+                    .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                    .mipLevel(0).baseArrayLayer(0).layerCount(1);
+            region.get(0).imageOffset().set(0, 0, 0);
+            region.get(0).imageExtent().set(WIDTH, HEIGHT, 1);
+            vkCmdCopyBufferToImage(updateCommandBuffer, updateBuffers[frame], image,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
+
+            barrier.get(0)
+                    .oldLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                    .newLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                    .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_SHADER_READ_BIT);
+            vkCmdPipelineBarrier(updateCommandBuffer,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                    0, null, null, barrier);
+
+            check(vkEndCommandBuffer(updateCommandBuffer), "vkEndCommandBuffer(texture update)");
+            VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
+                    .sType$Default()
+                    .pCommandBuffers(stack.pointers(updateCommandBuffer));
+            check(vkResetFences(device, stack.longs(updateFences[frame])), "vkResetFences(frame upload)");
+            check(vkQueueSubmit(queue, submit, updateFences[frame]), "vkQueueSubmit(texture update)");
+        }
+    }
+
+    static final class TextureUploadTimeoutException extends RuntimeException {
+        TextureUploadTimeoutException(String message) {
+            super(message);
+        }
+    }
+
+    static void destroy(VkDevice device, Logger logger) {
         if (device == null) {
             return;
         }
+        logger.info("[AetherVK] Destroying TextureImage resources.");
         if (sampler != 0L) {
             vkDestroySampler(device, sampler, null);
             sampler = 0L;
         }
+        for (int frame = 0; frame < updateBuffers.length; frame++) {
+            if (updateFences[frame] != 0L) {
+                vkDestroyFence(device, updateFences[frame], null);
+                updateFences[frame] = 0L;
+            }
+            if (updateMappeds[frame] != 0L && updateMemories[frame] != 0L) {
+                vkUnmapMemory(device, updateMemories[frame]);
+                updateMappeds[frame] = 0L;
+            }
+            if (updateCommandPools[frame] != 0L) {
+                vkDestroyCommandPool(device, updateCommandPools[frame], null);
+                updateCommandPools[frame] = 0L;
+                updateCommandBuffers[frame] = null;
+            }
+            if (updateBuffers[frame] != 0L) {
+                vkDestroyBuffer(device, updateBuffers[frame], null);
+                updateBuffers[frame] = 0L;
+            }
+            if (updateMemories[frame] != 0L) {
+                vkFreeMemory(device, updateMemories[frame], null);
+                updateMemories[frame] = 0L;
+            }
+        }
+        updateBuffers = new long[0];
+        updateMemories = new long[0];
+        updateMappeds = new long[0];
+        updateCommandPools = new long[0];
+        updateFences = new long[0];
+        updateCommandBuffers = new VkCommandBuffer[0];
+        logger.info("[AetherVK] TextureImage resources destroyed.");
         if (view != 0L) {
             vkDestroyImageView(device, view, null);
             view = 0L;

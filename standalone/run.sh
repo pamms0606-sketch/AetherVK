@@ -1,14 +1,20 @@
 #!/bin/bash
-# Uso: bash run.sh --driver kosmickrisp|moltenvk|lwjgl [--sync]
+# Uso: bash run.sh --driver kosmickrisp|moltenvk|lwjgl [--sync] [--max-frames N] [--resize-test]
 # Compila los shaders, abre el cubo con el driver elegido y guarda el log en logs/.
 cd "$(dirname "$0")"
 SDK="${AETHERVK_SDK:-/Users/montachana/VulkanSDK/1.4.363.1/macOS}"
 MODE=""
 SYNC=0
+MAX_FRAMES=""
+RESIZE_TEST=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --driver) MODE="$2"; shift 2 ;;
         --sync) SYNC=1; shift ;;
+        --resize-test) RESIZE_TEST=1; shift ;;
+        --max-frames)
+            if [ $# -lt 2 ]; then echo "Falta N después de --max-frames"; exit 2; fi
+            MAX_FRAMES="$2"; shift 2 ;;
         *) echo "Argumento desconocido: $1"; exit 2 ;;
     esac
 done
@@ -23,19 +29,36 @@ case "$MODE" in
     lwjgl)
         unset VULKAN_SDK VK_DRIVER_FILES VK_ICD_FILENAMES ;;
     *)
-        echo "Uso: bash run.sh --driver kosmickrisp|moltenvk|lwjgl [--sync]"; exit 2 ;;
+        echo "Uso: bash run.sh --driver kosmickrisp|moltenvk|lwjgl [--sync] [--max-frames N] [--resize-test]"; exit 2 ;;
 esac
 
+if [ -n "$MAX_FRAMES" ]; then
+    if [[ ! "$MAX_FRAMES" =~ ^[1-9][0-9]*$ ]]; then
+        echo "--max-frames requiere un entero positivo"
+        exit 2
+    fi
+    export AETHERVK_MAX_FRAMES="$MAX_FRAMES"
+else
+    unset AETHERVK_MAX_FRAMES
+fi
+
+if [ "$RESIZE_TEST" = 1 ]; then
+    export AETHERVK_RESIZE_TEST=1
+else
+    unset AETHERVK_RESIZE_TEST
+fi
+
 export VK_LOADER_LAYERS_ENABLE='*validation'
+unset VK_LAYER_ENABLES VK_LAYER_VALIDATE_SYNC
 if [ "$SYNC" = 1 ]; then
-    export VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+    export VK_LAYER_VALIDATE_SYNC=1
 fi
 
 SH=src/main/resources/assets/aethervk/shaders
 echo "Compilando shaders..."
 for s in vert frag; do
     if ! glslc $SH/triangle.$s -o $SH/triangle.$s.spv; then
-        echo "FALLO EL SHADER ($s). Dile a Claude 'listo' y lo lee."
+        echo "FALLO EL SHADER ($s); revisa el mensaje de error anterior."
         exit 1
     fi
 done
@@ -48,6 +71,7 @@ REPO="$(git rev-parse --show-toplevel 2>/dev/null)"
     echo "== AetherVK standalone =="
     echo "fecha: $(date)"
     echo "driver pedido: $MODE  sync: $SYNC"
+    echo "max frames: ${AETHERVK_MAX_FRAMES:-sin limite}"
     echo "macOS: $(sw_vers -productVersion 2>/dev/null)"
     echo "git HEAD: $(git -C "$REPO" rev-parse HEAD 2>/dev/null)"
     DIRTY="$(git -C "$REPO" status --porcelain -- standalone src 2>/dev/null | grep -v -E ' standalone/(logs|build|\.gradle)/?')"
@@ -68,4 +92,4 @@ REPO="$(git rev-parse --show-toplevel 2>/dev/null)"
 
 echo "Abriendo el cubo (cierra la ventana cuando termines)..."
 gradle run --console=plain 2>&1 | tee -a "$LOG"
-echo "Terminado. Log: standalone/$LOG. Dile a Claude 'listo'."
+echo "Terminado. Log: standalone/$LOG."

@@ -35,15 +35,6 @@ final class TextureImage {
         }
     }
 
-    private static int findMemoryType(VkPhysicalDeviceMemoryProperties props, int typeBits, int wanted) {
-        for (int i = 0; i < props.memoryTypeCount(); i++) {
-            if ((typeBits & (1 << i)) != 0 && (props.memoryTypes(i).propertyFlags() & wanted) == wanted) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
     private static int clamp(int v) {
         return Math.max(0, Math.min(255, v));
     }
@@ -96,7 +87,7 @@ final class TextureImage {
 
             VkMemoryRequirements bufReq = VkMemoryRequirements.malloc(stack);
             vkGetBufferMemoryRequirements(device, stagingBuffer, bufReq);
-            int stagingType = findMemoryType(props, bufReq.memoryTypeBits(),
+            int stagingType = MemoryTypeSelector.find(props, bufReq.memoryTypeBits(),
                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
             if (stagingType < 0) {
                 throw new IllegalStateException("No host-visible memory type for the staging buffer.");
@@ -131,9 +122,9 @@ final class TextureImage {
 
             VkMemoryRequirements imgReq = VkMemoryRequirements.malloc(stack);
             vkGetImageMemoryRequirements(device, image, imgReq);
-            int imageType = findMemoryType(props, imgReq.memoryTypeBits(), VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            int imageType = MemoryTypeSelector.find(props, imgReq.memoryTypeBits(), VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
             if (imageType < 0) {
-                imageType = findMemoryType(props, imgReq.memoryTypeBits(), 0);
+                imageType = MemoryTypeSelector.find(props, imgReq.memoryTypeBits(), 0);
             }
             if (imageType < 0) {
                 throw new IllegalStateException("No memory type for the texture image.");

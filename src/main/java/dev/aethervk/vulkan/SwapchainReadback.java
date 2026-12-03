@@ -1,0 +1,141 @@
+package dev.aethervk.vulkan;
+
+import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
+import org.lwjgl.PointerBuffer;
+import org.lwjgl.vulkan.*;
+import org.slf4j.Logger;
+
+import java.nio.ByteBuffer;
+import java.nio.LongBuffer;
+
+import static org.lwjgl.vulkan.VK10.*;
+
+/** Experimental readback of a rendered swapchain image for the OpenGL screen bridge. */
+final class SwapchainReadback {
+    private final VkDevice device;
+    private final int width;
+    private final int height;
+    private final long byteCount;
+    private long buffer;
+    private long memory;
+    private long mapped;
+
+    private SwapchainReadback(VkDevice device, int width, int height, long byteCount,
+                              long buffer, long memory, long mapped) {
+        this.device = device;
+        this.width = width;
+        this.height = height;
+        this.byteCount = byteCount;
+        this.buffer = buffer;
+        this.memory = memory;
+        this.mapped = mapped;
+    }
+
+    static SwapchainReadback create(VkDevice device, VkPhysicalDevice physical, int width, int height) {
+        long size = Math.multiplyExact(Math.multiplyExact((long) width, height), 4L);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            LongBuffer out = stack.mallocLong(1);
+            VkBufferCreateInfo info = VkBufferCreateInfo.calloc(stack)
+                    .sType$Default().size(size).usage(VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+                    .sharingMode(VK_SHARING_MODE_EXCLUSIVE);
+            check(vkCreateBuffer(device, info, null, out), "vkCreateBuffer(readback)");
+            long buffer = out.get(0);
+
+            VkMemoryRequirements requirements = VkMemoryRequirements.malloc(stack);
+            vkGetBufferMemoryRequirements(device, buffer, requirements);
+            VkPhysicalDeviceMemoryProperties properties = VkPhysicalDeviceMemoryProperties.malloc(stack);
+            vkGetPhysicalDeviceMemoryProperties(physical, properties);
+            int memoryType = -1;
+            for (int i = 0; i < properties.memoryTypeCount(); i++) {
+                int flags = properties.memoryTypes(i).propertyFlags();
+                if ((requirements.memoryTypeBits() & (1 << i)) != 0
+                        && (flags & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
+                        == (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+                    memoryType = i;
+                    break;
+                }
+            }
+            if (memoryType < 0) {
+                vkDestroyBuffer(device, buffer, null);
+                throw new IllegalStateException("No host-visible coherent memory for swapchain readback.");
+            }
+            VkMemoryAllocateInfo allocation = VkMemoryAllocateInfo.calloc(stack)
+                    .sType$Default().allocationSize(requirements.size()).memoryTypeIndex(memoryType);
+            check(vkAllocateMemory(device, allocation, null, out), "vkAllocateMemory(readback)");
+            long memory = out.get(0);
+            check(vkBindBufferMemory(device, buffer, memory, 0L), "vkBindBufferMemory(readback)");
+            PointerBuffer mappedOut = stack.mallocPointer(1);
+            check(vkMapMemory(device, memory, 0L, size, 0, mappedOut), "vkMapMemory(readback)");
+            return new SwapchainReadback(device, width, height, size, buffer, memory, mappedOut.get(0));
+        }
+    }
+
+    void record(VkCommandBuffer commandBuffer, long image) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkImageMemoryBarrier.Buffer toTransfer = VkImageMemoryBarrier.calloc(1, stack);
+            toTransfer.get(0).sType$Default()
+                    .srcAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_TRANSFER_READ_BIT)
+                    .oldLayout(KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
+                    .newLayout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+                    .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .image(image)
+                    .subresourceRange(r -> r.set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1));
+            vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, toTransfer);
+
+            VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack);
+            region.get(0).bufferOffset(0L).bufferRowLength(0).bufferImageHeight(0)
+                    .imageSubresource(s -> s.set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1))
+                    .imageOffset(o -> o.set(0, 0, 0))
+                    .imageExtent(e -> e.set(width, height, 1));
+            vkCmdCopyImageToBuffer(commandBuffer, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, region);
+
+            VkImageMemoryBarrier.Buffer toPresent = VkImageMemoryBarrier.calloc(1, stack);
+            toPresent.get(0).sType$Default()
+                    .srcAccessMask(VK_ACCESS_TRANSFER_READ_BIT).dstAccessMask(0)
+                    .oldLayout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+                    .newLayout(KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
+                    .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .image(image)
+                    .subresourceRange(r -> r.set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1));
+            vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, null, null, toPresent);
+        }
+    }
+
+    ByteBuffer copyBytes() {
+        ByteBuffer copy = MemoryUtil.memAlloc((int) byteCount);
+        copy.put(MemoryUtil.memByteBuffer(mapped, (int) byteCount)).flip();
+        // The Minecraft main target must remain opaque for the platform compositor.
+        for (int alpha = 3; alpha < byteCount; alpha += 4) {
+            copy.put(alpha, (byte) 0xFF);
+        }
+        return copy;
+    }
+
+    void destroy(Logger logger) {
+        if (mapped != 0L) {
+            vkUnmapMemory(device, memory);
+            mapped = 0L;
+        }
+        if (buffer != 0L) {
+            vkDestroyBuffer(device, buffer, null);
+            buffer = 0L;
+        }
+        if (memory != 0L) {
+            vkFreeMemory(device, memory, null);
+            memory = 0L;
+        }
+        logger.info("[AetherVK] Destroyed Vulkan swapchain readback resource ({}x{}).", width, height);
+    }
+
+    private static void check(int result, String operation) {
+        if (result != VK_SUCCESS) {
+            throw new IllegalStateException(operation + " failed with VkResult=" + result);
+        }
+    }
+}

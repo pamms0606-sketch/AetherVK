@@ -15,6 +15,8 @@ import org.slf4j.Logger;
 import static org.lwjgl.vulkan.VK10.*;
 
 final class TrianglePipeline {
+    private static final boolean MINECRAFT_PREVIEW_ENABLED = Boolean.getBoolean("aethervk.showProcessedMinecraftFrame")
+            || Boolean.getBoolean("aethervk.captureMinecraftFrame");
     private static final int FLOATS_PER_VERTEX = 8;
     private static final int STRIDE = FLOATS_PER_VERTEX * 4;
 
@@ -113,6 +115,16 @@ final class TrianglePipeline {
 
         LongBuffer out = stack.mallocLong(1);
         check(vkCreateShaderModule(device, info, null, out), "vkCreateShaderModule(" + resource + ")");
+        return out.get(0);
+    }
+
+    private static long createShaderModule(VkDevice device, MemoryStack stack, byte[] bytes, String label) {
+        ByteBuffer code = stack.malloc(bytes.length).put(bytes).flip();
+        VkShaderModuleCreateInfo info = VkShaderModuleCreateInfo.calloc(stack)
+                .sType$Default()
+                .pCode(code);
+        LongBuffer out = stack.mallocLong(1);
+        check(vkCreateShaderModule(device, info, null, out), "vkCreateShaderModule(" + label + ")");
         return out.get(0);
     }
 
@@ -343,14 +355,33 @@ final class TrianglePipeline {
             createIndexBuffer(device, physicalDevice, stack);
             logger.info("[AetherVK] Index buffer created ({} indices).", INDICES.length);
             TextureImage.create(device, physicalDevice, queue, queueFamily);
-            logger.info("[AetherVK] Texture created and uploaded (16x16).");
+            logger.info("[AetherVK] {} texture created and uploaded ({}x{}).",
+                    MINECRAFT_PREVIEW_ENABLED ? "Preview" : "Test",
+                    TextureImage.width(), TextureImage.height());
+            if (MINECRAFT_PREVIEW_ENABLED) {
+                logger.info("[AetherVK] Minecraft texture upload fence timeout={} ns.",
+                        TextureImage.updateFenceTimeoutNanos());
+            }
             createUniformBuffers(device, physicalDevice, stack);
             createDescriptors(device, stack);
             logger.info("[AetherVK] {} uniform buffers and descriptor sets created (one per frame in flight).", FRAMES);
             logger.info("[AetherVK] Vertex buffer created ({} vertices).", VERTICES.length / FLOATS_PER_VERTEX);
 
             long vert = createShaderModule(device, stack, "/assets/aethervk/shaders/triangle.vert.spv");
-            long frag = createShaderModule(device, stack, "/assets/aethervk/shaders/triangle.frag.spv");
+            ShaderBinaryLoader.LoadedFragment loadedFragment = ShaderBinaryLoader.loadFragment(logger);
+            byte[] fragmentCode = loadedFragment.code();
+            long frag;
+            try {
+                frag = createShaderModule(device, stack, fragmentCode, "custom-or-bundled fragment shader");
+            } catch (IllegalStateException customModuleError) {
+                if (!loadedFragment.custom()) {
+                    throw customModuleError;
+                }
+                logger.warn("[AetherVK] Vulkan rejected the custom fragment module; retrying with the bundled shader.", customModuleError);
+                fragmentCode = ShaderBinaryLoader.bundledFragment(logger);
+                loadedFragment = new ShaderBinaryLoader.LoadedFragment(fragmentCode, false);
+                frag = createShaderModule(device, stack, fragmentCode, "bundled fragment shader");
+            }
 
             VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(2, stack);
             stages.get(0).sType$Default()
@@ -399,7 +430,8 @@ final class TrianglePipeline {
                             .rasterizerDiscardEnable(false)
                             .polygonMode(VK_POLYGON_MODE_FILL)
                             .lineWidth(1.0f)
-                            .cullMode(VK_CULL_MODE_BACK_BIT)
+                            // The full-screen path reuses a cube face; its winding differs after the Vulkan viewport transform.
+                            .cullMode(MINECRAFT_PREVIEW_ENABLED ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT)
                             .frontFace(VK_FRONT_FACE_COUNTER_CLOCKWISE)
                             .depthBiasEnable(false);
 
@@ -461,13 +493,30 @@ final class TrianglePipeline {
                     .basePipelineHandle(VK_NULL_HANDLE)
                     .basePipelineIndex(-1);
 
-            check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, pipelineInfo, null, out),
-                    "vkCreateGraphicsPipelines");
+            out.put(0, VK_NULL_HANDLE);
+            int pipelineResult = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, pipelineInfo, null, out);
+            if (pipelineResult != VK_SUCCESS && loadedFragment.custom()) {
+                if (out.get(0) != VK_NULL_HANDLE) {
+                    vkDestroyPipeline(device, out.get(0), null);
+                }
+                vkDestroyShaderModule(device, frag, null);
+                fragmentCode = ShaderBinaryLoader.bundledFragment(logger);
+                loadedFragment = new ShaderBinaryLoader.LoadedFragment(fragmentCode, false);
+                frag = createShaderModule(device, stack, fragmentCode, "bundled fragment shader");
+                stages.get(1).module(frag);
+                out.put(0, VK_NULL_HANDLE);
+                logger.warn("[AetherVK] Custom fragment shader did not match the Vulkan pipeline (VkResult={}); retrying with the bundled shader.", pipelineResult);
+                pipelineResult = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, pipelineInfo, null, out);
+            }
+            check(pipelineResult, "vkCreateGraphicsPipelines");
             pipeline = out.get(0);
 
             vkDestroyShaderModule(device, vert, null);
             vkDestroyShaderModule(device, frag, null);
-            logger.info("[AetherVK] Triangle graphics pipeline created.");
+            logger.info("[AetherVK] {} graphics pipeline created using {} fragment shader (cull mode={}).",
+                    MINECRAFT_PREVIEW_ENABLED ? "Preview" : "Test",
+                    loadedFragment.custom() ? "custom" : "bundled",
+                    MINECRAFT_PREVIEW_ENABLED ? "NONE" : "BACK");
         }
     }
 
@@ -475,7 +524,7 @@ final class TrianglePipeline {
         record(commandBuffer, 0.0f);
     }
 
-    static void destroy(org.lwjgl.vulkan.VkDevice device) {
+    static void destroy(org.lwjgl.vulkan.VkDevice device, Logger logger) {
         if (device == null) {
             return;
         }
@@ -496,7 +545,7 @@ final class TrianglePipeline {
             descriptorPool = 0L;
             java.util.Arrays.fill(descriptorSets, 0L);
         }
-        TextureImage.destroy(device);
+        TextureImage.destroy(device, logger);
         if (descriptorSetLayout != 0L) {
             vkDestroyDescriptorSetLayout(device, descriptorSetLayout, null);
             descriptorSetLayout = 0L;
@@ -564,6 +613,34 @@ final class TrianglePipeline {
             vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, stack.longs(descriptorSets[frame]), null);
             vkCmdBindIndexBuffer(commandBuffer, indexBuffer, 0L, VK_INDEX_TYPE_UINT16);
             vkCmdDrawIndexed(commandBuffer, INDEX_COUNT, 1, 0, 0, 0);
+        }
+    }
+
+    /** Draws the sampled Minecraft image across the Vulkan viewport for the optional screen bridge. */
+    static void recordFullscreen(VkCommandBuffer commandBuffer, int frame) {
+        if (pipeline == 0L || vertexBuffer == 0L || frame < 0 || frame >= FRAMES) {
+            return;
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
+            viewport.get(0).x(0f).y(0f).width((float) extentW).height((float) extentH)
+                    .minDepth(0f).maxDepth(1f);
+            vkCmdSetViewport(commandBuffer, 0, viewport);
+            VkRect2D.Buffer scissor = VkRect2D.calloc(1, stack);
+            scissor.get(0).offset().set(0, 0);
+            scissor.get(0).extent().set(extentW, extentH);
+            vkCmdSetScissor(commandBuffer, 0, scissor);
+            vkCmdBindVertexBuffers(commandBuffer, 0, stack.longs(vertexBuffer), stack.longs(0L));
+
+            org.joml.Matrix4f mvp = new org.joml.Matrix4f().scale(2.0f, 2.0f, 1.0f);
+            ByteBuffer uniformData = MemoryUtil.memByteBuffer(uniformMappeds[frame], 64)
+                    .order(ByteOrder.nativeOrder());
+            mvp.get(uniformData);
+            vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
+                    0, stack.longs(descriptorSets[frame]), null);
+            vkCmdBindIndexBuffer(commandBuffer, indexBuffer, 0L, VK_INDEX_TYPE_UINT16);
+            vkCmdDrawIndexed(commandBuffer, 6, 1, 0, 0, 0);
         }
     }
 }

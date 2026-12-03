@@ -1,11 +1,21 @@
 # AetherVK standalone
 
-El mismo cubo del mod, sin Minecraft. Copias sin refactorizar de las clases de `src/main/java/dev/aethervk/vulkan/`
-(único cambio: se quitó un import de Minecraft sin uso y se añadió `isRunning()` en `VulkanBootstrap`).
+El mismo cubo de prueba Vulkan, en una aplicación GLFW separada de Minecraft. Este subproyecto mantiene una copia
+aislada del backend para probar sus componentes: `VulkanContext`, `Swapchain`, `FrameContext`, `Renderer` y
+`MemoryTypeSelector`. Sus cambios no alteran automáticamente las clases del mod principal.
 
     bash run.sh --driver kosmickrisp
     bash run.sh --driver moltenvk
     bash run.sh --driver lwjgl          # sin VULKAN_SDK: usa el loader que trae LWJGL
     bash run.sh --driver kosmickrisp --sync   # con validacion de sincronizacion
+    bash run.sh --driver kosmickrisp --max-frames 300 # termina tras presentar 300 frames
 
 Cada corrida guarda su log en `logs/` con el hash de git y si el arbol tenia cambios locales.
+`--max-frames N` cuenta solo frames que llegaron a presentarse; sin esta opcion, la ventana queda abierta hasta cerrarla.
+
+Para repetir automáticamente dos resizes y alternar entre los formatos BGRA sRGB y BGRA UNORM que exponga el driver:
+
+    bash run.sh --driver kosmickrisp --sync --max-frames 500 --resize-test
+    bash run.sh --driver moltenvk --sync --max-frames 500 --resize-test
+
+`--resize-test` es solo una opción de verificación; las ejecuciones normales conservan el tamaño y el formato seleccionados por el driver.

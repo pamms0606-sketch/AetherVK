@@ -67,16 +67,10 @@ final class DepthBuffer {
                 VkMemoryRequirements req = VkMemoryRequirements.malloc(stack);
                 vkGetImageMemoryRequirements(device, images[depthIndex], req);
 
-                int typeIndex = -1;
-                for (int pass = 0; pass < 2 && typeIndex < 0; pass++) {
-                    int wanted = pass == 0 ? VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT : 0;
-                    for (int i = 0; i < props.memoryTypeCount(); i++) {
-                        if ((req.memoryTypeBits() & (1 << i)) != 0
-                                && (props.memoryTypes(i).propertyFlags() & wanted) == wanted) {
-                            typeIndex = i;
-                            break;
-                        }
-                    }
+                int typeIndex = MemoryTypeSelector.find(props, req.memoryTypeBits(),
+                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+                if (typeIndex < 0) {
+                    typeIndex = MemoryTypeSelector.find(props, req.memoryTypeBits(), 0);
                 }
                 if (typeIndex < 0) {
                     throw new IllegalStateException("No memory type found for the depth image.");

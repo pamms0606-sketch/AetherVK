@@ -136,14 +136,7 @@ final class TrianglePipeline {
         vkGetPhysicalDeviceMemoryProperties(physicalDevice, props);
 
         int wanted = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        int typeIndex = -1;
-        for (int i = 0; i < props.memoryTypeCount(); i++) {
-            if ((req.memoryTypeBits() & (1 << i)) != 0
-                    && (props.memoryTypes(i).propertyFlags() & wanted) == wanted) {
-                typeIndex = i;
-                break;
-            }
-        }
+        int typeIndex = MemoryTypeSelector.find(props, req.memoryTypeBits(), wanted);
         if (typeIndex < 0) {
             throw new IllegalStateException("No host-visible memory type found for the vertex buffer.");
         }
@@ -189,14 +182,7 @@ final class TrianglePipeline {
         vkGetPhysicalDeviceMemoryProperties(physicalDevice, props);
 
         int wanted = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        int typeIndex = -1;
-        for (int i = 0; i < props.memoryTypeCount(); i++) {
-            if ((req.memoryTypeBits() & (1 << i)) != 0
-                    && (props.memoryTypes(i).propertyFlags() & wanted) == wanted) {
-                typeIndex = i;
-                break;
-            }
-        }
+        int typeIndex = MemoryTypeSelector.find(props, req.memoryTypeBits(), wanted);
         if (typeIndex < 0) {
             throw new IllegalStateException("No host-visible memory type found for the uniform buffer.");
         }
@@ -306,14 +292,7 @@ final class TrianglePipeline {
         vkGetPhysicalDeviceMemoryProperties(physicalDevice, props);
 
         int wanted = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        int typeIndex = -1;
-        for (int i = 0; i < props.memoryTypeCount(); i++) {
-            if ((req.memoryTypeBits() & (1 << i)) != 0
-                    && (props.memoryTypes(i).propertyFlags() & wanted) == wanted) {
-                typeIndex = i;
-                break;
-            }
-        }
+        int typeIndex = MemoryTypeSelector.find(props, req.memoryTypeBits(), wanted);
         if (typeIndex < 0) {
             throw new IllegalStateException("No host-visible memory type found for the index buffer.");
         }

@@ -12,6 +12,11 @@ public final class Main {
 
     public static void main(String[] args) {
         Logger logger = LoggerFactory.getLogger("AetherVK");
+        long maxFrames = readMaxFrames(logger);
+        if (maxFrames < 0) {
+            return;
+        }
+        boolean resizeTest = "1".equals(System.getenv("AETHERVK_RESIZE_TEST"));
         GLFWErrorCallback errorCallback = GLFWErrorCallback.createPrint(System.err);
         GLFW.glfwSetErrorCallback(errorCallback);
         if (!GLFW.glfwInit()) {
@@ -21,14 +26,44 @@ public final class Main {
         }
         try {
             VulkanBootstrap.initialize(logger);
-            while (VulkanBootstrap.isRunning()) {
+            long drawnFrames = 0;
+            while (VulkanBootstrap.isRunning() && (maxFrames == 0 || drawnFrames < maxFrames)) {
                 GLFW.glfwPollEvents();
-                VulkanBootstrap.drawFrame(logger);
+                if (VulkanBootstrap.drawFrame(logger)) {
+                    drawnFrames++;
+                    if (resizeTest && drawnFrames == 120) {
+                        logger.info("[AetherVK] Resize test: requesting 800x600 and an alternate supported surface format.");
+                        VulkanBootstrap.resizeWindowForTest(800, 600);
+                    } else if (resizeTest && drawnFrames == 260) {
+                        logger.info("[AetherVK] Resize test: requesting 900x600 and toggling the supported surface format back.");
+                        VulkanBootstrap.resizeWindowForTest(900, 600);
+                    }
+                }
+            }
+            if (maxFrames > 0 && drawnFrames == maxFrames) {
+                logger.info("[AetherVK] Reached --max-frames={} drawn frames; shutting down.", maxFrames);
             }
         } finally {
             VulkanBootstrap.shutdown(logger);
             GLFW.glfwTerminate();
             errorCallback.free();
         }
+    }
+
+    private static long readMaxFrames(Logger logger) {
+        String value = System.getenv("AETHERVK_MAX_FRAMES");
+        if (value == null || value.isBlank()) {
+            return 0;
+        }
+        try {
+            long maxFrames = Long.parseLong(value);
+            if (maxFrames > 0) {
+                return maxFrames;
+            }
+        } catch (NumberFormatException ignored) {
+            // Report invalid values below.
+        }
+        logger.error("[AetherVK] AETHERVK_MAX_FRAMES must be a positive integer; got '{}'.", value);
+        return -1;
     }
 }

@@ -26,6 +26,7 @@ import org.lwjgl.vulkan.VkRenderPassCreateInfo;
 import org.lwjgl.vulkan.VkFramebufferCreateInfo;
 import org.lwjgl.system.Configuration;
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.KHRPortabilityEnumeration;
 import org.lwjgl.vulkan.VK;
 import org.lwjgl.vulkan.VK10;
@@ -55,10 +56,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.lwjgl.vulkan.VK10.*;
 
-/**
- * Milestone 0.1: load the Vulkan loader, create an instance, select a graphics-capable
- * physical device, and create a logical device. No swapchain or Minecraft surface yet.
- */
+/** Vulkan initialization, standalone swapchain presentation, and the opt-in Minecraft image bridge. */
 public final class VulkanBootstrap {
     private static final AtomicBoolean STARTED = new AtomicBoolean(false);
     private static volatile VkInstance instance;
@@ -80,6 +78,12 @@ public final class VulkanBootstrap {
     private static volatile int swapchainFormat;
     private static volatile int swapchainWidth;
     private static volatile int swapchainHeight;
+    private static volatile boolean swapchainSupportsTransferSource;
+    private static final boolean SHOW_PROCESSED_FRAME = Boolean.getBoolean("aethervk.showProcessedMinecraftFrame");
+    private static final boolean MINECRAFT_FRAME_ENABLED = SHOW_PROCESSED_FRAME
+            || Boolean.getBoolean("aethervk.captureMinecraftFrame");
+    private static volatile SwapchainReadback[] swapchainReadbacks = new SwapchainReadback[0];
+    private static final boolean[] pendingReadbacks = new boolean[MAX_FRAMES_IN_FLIGHT];
     private static volatile long renderPass;
     private static volatile long[] framebuffers = new long[0];
     private static volatile long testWindow;
@@ -167,7 +171,9 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
                 GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_TRUE);
 
                 testWindow = GLFW.glfwCreateWindow(
-                        640, 480, "AetherVK Vulkan Test", 0L, 0L
+                        640,
+                        MINECRAFT_FRAME_ENABLED ? 360 : 480,
+                        "AetherVK Vulkan Test", 0L, 0L
                 );
 
                 if (testWindow == 0L) {
@@ -190,6 +196,7 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
 
                 createLogicalDevice(logger, stack);
                 createSwapchain(logger, stack);
+                configureProcessedOutput(logger);
                 createImageViews(logger, stack);
                 DepthBuffer.create(logicalDevice, physicalDevice, swapchainWidth, swapchainHeight,
                         swapchainImages.length);
@@ -368,7 +375,7 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
         logger.info("[AetherVK] Graphics/present queue retrieved successfully.");
 
         logger.info("[AetherVK] Logical device created successfully on '{}'.", selected.name());
-        logger.info("[AetherVK] Bootstrap milestone 0.1 complete. Swapchain, rendering bridge and shader packs are not implemented yet.");
+                logger.info("[AetherVK] Vulkan device initialized. Full Minecraft rendering and shader-pack compatibility are not implemented.");
     }
 
 
@@ -387,6 +394,15 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
                     "Surface does not support color-attachment swapchain images."
             );
         }
+        swapchainSupportsTransferSource =
+                (capabilities.supportedUsageFlags() & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
+        int swapchainUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        if (swapchainSupportsTransferSource) {
+            swapchainUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        }
+        logger.info("[AetherVK] Swapchain usage supports transfer-source readback: {} (supportedUsageFlags=0x{}).",
+                swapchainSupportsTransferSource,
+                Integer.toHexString(capabilities.supportedUsageFlags()));
         IntBuffer formatCount = stack.ints(0);
         checkVk(
                 KHRSurface.vkGetPhysicalDeviceSurfaceFormatsKHR(
@@ -486,7 +502,7 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
                         .imageColorSpace(selectedFormat.colorSpace())
                         .imageExtent(extent)
                         .imageArrayLayers(1)
-                        .imageUsage(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) 
+                        .imageUsage(swapchainUsage)
                         .imageSharingMode(VK_SHARING_MODE_EXCLUSIVE)
                         .preTransform(capabilities.currentTransform())
                         .compositeAlpha(compositeAlpha)
@@ -572,6 +588,44 @@ logger.info("[AetherVK] Selected color space={}", selectedFormat.colorSpace());
         }
 
         logger.info("[AetherVK] Created {} swapchain image views successfully.", imageViews.length);
+    }
+
+    private static void configureProcessedOutput(Logger logger) {
+        destroyProcessedReadbacks(logger);
+        if (!SHOW_PROCESSED_FRAME) {
+            return;
+        }
+        if (!swapchainSupportsTransferSource) {
+            logger.warn("[AetherVK] Processed Minecraft screen output disabled: the swapchain cannot be copied to a readback buffer.");
+            return;
+        }
+        if (swapchainFormat != VK_FORMAT_B8G8R8A8_SRGB) {
+            logger.warn("[AetherVK] Processed Minecraft screen output disabled: format {} is unsupported (requires BGRA8 sRGB).", swapchainFormat);
+            return;
+        }
+        try {
+            SwapchainReadback[] readbacks = new SwapchainReadback[MAX_FRAMES_IN_FLIGHT];
+            swapchainReadbacks = readbacks;
+            for (int i = 0; i < readbacks.length; i++) {
+                readbacks[i] = SwapchainReadback.create(logicalDevice, physicalDevice,
+                        swapchainWidth, swapchainHeight);
+            }
+            logger.info("[AetherVK] Vulkan-to-OpenGL processed output enabled at {}x{} (BGRA8 sRGB readback).",
+                    swapchainWidth, swapchainHeight);
+        } catch (RuntimeException error) {
+            destroyProcessedReadbacks(logger);
+            logger.warn("[AetherVK] Processed Minecraft screen output unavailable; keeping the separate Vulkan preview as fallback.", error);
+        }
+    }
+
+    private static void destroyProcessedReadbacks(Logger logger) {
+        for (SwapchainReadback readback : swapchainReadbacks) {
+            if (readback != null) {
+                readback.destroy(logger);
+            }
+        }
+        swapchainReadbacks = new SwapchainReadback[0];
+        java.util.Arrays.fill(pendingReadbacks, false);
     }
 
     private static void createRenderPassAndFramebuffers(Logger logger, MemoryStack stack) {
@@ -820,9 +874,9 @@ dependency.get(0)
                 org.lwjgl.vulkan.VkClearValue.calloc(2, stack);
 
         clearValues.get(0).color()
-                .float32(0, 1.0f)
-                .float32(1, 0.0f)
-                .float32(2, 0.0f)
+                .float32(0, MINECRAFT_FRAME_ENABLED ? 0.025f : 1.0f)
+                .float32(1, MINECRAFT_FRAME_ENABLED ? 0.025f : 0.0f)
+                .float32(2, MINECRAFT_FRAME_ENABLED ? 0.025f : 0.0f)
                 .float32(3, 1.0f);
         org.lwjgl.vulkan.VkRect2D renderArea =
                 org.lwjgl.vulkan.VkRect2D.calloc(stack)
@@ -974,6 +1028,7 @@ dependency.get(0)
 
             vkDeviceWaitIdle(logicalDevice);
             int previousFormat = swapchainFormat;
+            destroyProcessedReadbacks(logger);
             destroyRenderFinishedSemaphores();
 
             for (long fb : framebuffers) {
@@ -999,13 +1054,16 @@ dependency.get(0)
             swapchainImages = new long[0];
 
             createSwapchain(logger, stack);
+            configureProcessedOutput(logger);
             createImageViews(logger, stack);
             createRenderFinishedSemaphores(stack);
             DepthBuffer.create(logicalDevice, physicalDevice, swapchainWidth, swapchainHeight,
                     swapchainImages.length);
 
             if (swapchainFormat != previousFormat) {
-                TrianglePipeline.destroy(logicalDevice);
+                TrianglePipeline.destroy(logicalDevice, logger);
+
+                destroyProcessedReadbacks(logger);
                 if (renderPass != 0L) {
                     vkDestroyRenderPass(logicalDevice, renderPass, null);
                     renderPass = 0L;
@@ -1040,7 +1098,8 @@ dependency.get(0)
             if (logicalDevice != null) {
                 vkDeviceWaitIdle(logicalDevice);
 
-                TrianglePipeline.destroy(logicalDevice);
+                destroyProcessedReadbacks(logger);
+                TrianglePipeline.destroy(logicalDevice, logger);
 
                 for (long f : inFlightFences) {
                     if (f != 0L) {
@@ -1119,12 +1178,45 @@ dependency.get(0)
     }
 
     private static long frameCounter = 0L;
+    private static long uploadedMinecraftPreviewCount = 0L;
+    private static long lastProcessedMinecraftPreviewCount = 0L;
+    private static boolean readbackSampleLogged = false;
     private static boolean drawFailed = false;
+    private static boolean minecraftBridgeFailed = false;
     private static boolean needRecreate = false;
     private static Logger refreshLogger;
     private static org.lwjgl.glfw.GLFWWindowRefreshCallback refreshCallback;
     private static int lastFbW = 0;
     private static int lastFbH = 0;
+
+    public static boolean isRunning() {
+        return !drawFailed && logicalDevice != null && graphicsQueue != null && swapchain != 0L;
+    }
+
+    public static boolean isMinecraftBridgeEnabled() {
+        return isRunning() && !minecraftBridgeFailed;
+    }
+
+    public static boolean isProcessedOutputAvailable() {
+        if (!SHOW_PROCESSED_FRAME || drawFailed || minecraftBridgeFailed
+                || swapchainReadbacks.length != MAX_FRAMES_IN_FLIGHT) {
+            return false;
+        }
+        for (SwapchainReadback readback : swapchainReadbacks) {
+            if (readback == null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static int processedWidth() {
+        return swapchainWidth;
+    }
+
+    public static int processedHeight() {
+        return swapchainHeight;
+    }
 
     public static void drawFrame(Logger logger) {
         if (drawFailed || logicalDevice == null || graphicsQueue == null || swapchain == 0L
@@ -1163,6 +1255,41 @@ dependency.get(0)
             }
             checkVk(fenceWait, "vkWaitForFences(frame)");
 
+            if (pendingReadbacks[frame]) {
+                ByteBuffer processedPixels = swapchainReadbacks[frame].copyBytes();
+                if (!readbackSampleLogged) {
+                    int sampleOffset = ((swapchainHeight / 3) * swapchainWidth + swapchainWidth / 3) * 4;
+                    logger.info("[AetherVK] First processed swapchain sample (BGRA) = {}, {}, {}, {}.",
+                            Byte.toUnsignedInt(processedPixels.get(sampleOffset)),
+                            Byte.toUnsignedInt(processedPixels.get(sampleOffset + 1)),
+                            Byte.toUnsignedInt(processedPixels.get(sampleOffset + 2)),
+                            Byte.toUnsignedInt(processedPixels.get(sampleOffset + 3)));
+                    readbackSampleLogged = true;
+                }
+                MinecraftFrameCapture.queueProcessed(processedPixels);
+                pendingReadbacks[frame] = false;
+            }
+
+            ByteBuffer capturedFrame = MinecraftFrameCapture.takeLatest();
+            if (capturedFrame != null) {
+                try {
+                    TextureImage.updatePixels(logicalDevice, graphicsQueue, capturedFrame, frame);
+                    uploadedMinecraftPreviewCount++;
+                    if (uploadedMinecraftPreviewCount == 1 || uploadedMinecraftPreviewCount % 25 == 0) {
+                        logger.info("[AetherVK] Uploaded Minecraft preview frame {} to the Vulkan texture.",
+                                uploadedMinecraftPreviewCount);
+                    }
+                } catch (TextureImage.TextureUploadTimeoutException timeout) {
+                    minecraftBridgeFailed = true;
+                    logger.error("[AetherVK] Minecraft render bridge disabled after a texture upload fence timeout; "
+                            + "the vanilla Minecraft renderer remains active.", timeout);
+                } catch (RuntimeException uploadError) {
+                    logger.warn("[AetherVK] Could not upload the captured Minecraft frame to Vulkan; keeping the previous preview texture.", uploadError);
+                } finally {
+                    MemoryUtil.memFree(capturedFrame);
+                }
+            }
+
             IntBuffer imageIndex = stack.mallocInt(1);
             int acquire = org.lwjgl.vulkan.KHRSwapchain.vkAcquireNextImageKHR(
                     logicalDevice, swapchain, 20_000_000L,
@@ -1200,14 +1327,15 @@ dependency.get(0)
             checkVk(vkBeginCommandBuffer(cb, beginInfo), "vkBeginCommandBuffer(frame)");
 
             double phase = (System.nanoTime() % 2_000_000_000L) / 2_000_000_000.0;
-            float red = 0.5f + 0.5f * (float) Math.sin(phase * 2.0 * Math.PI);
+            float pulse = 0.5f + 0.5f * (float) Math.sin(phase * 2.0 * Math.PI);
+            float background = MINECRAFT_FRAME_ENABLED ? 0.025f : pulse;
 
             org.lwjgl.vulkan.VkClearValue.Buffer clearValues =
                     org.lwjgl.vulkan.VkClearValue.calloc(2, stack);
             clearValues.get(0).color()
-                    .float32(0, red)
-                    .float32(1, 0.0f)
-                    .float32(2, 0.0f)
+                    .float32(0, background)
+                    .float32(1, MINECRAFT_FRAME_ENABLED ? 0.025f : 0.0f)
+                    .float32(2, MINECRAFT_FRAME_ENABLED ? 0.025f : 0.0f)
                     .float32(3, 1.0f);
 
             org.lwjgl.vulkan.VkRect2D renderArea =
@@ -1226,8 +1354,18 @@ dependency.get(0)
                             .pClearValues(clearValues);
 
             vkCmdBeginRenderPass(cb, renderBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
-            TrianglePipeline.record(cb, (float) ((System.nanoTime() % 6_000_000_000L) / 6_000_000_000.0 * 2.0 * Math.PI), frame);
+            boolean showProcessedTexture = isProcessedOutputAvailable() && uploadedMinecraftPreviewCount > 0;
+            boolean processMinecraftFrame = showProcessedTexture
+                    && uploadedMinecraftPreviewCount > lastProcessedMinecraftPreviewCount;
+            if (showProcessedTexture) {
+                TrianglePipeline.recordFullscreen(cb, frame);
+            } else {
+                TrianglePipeline.record(cb, (float) ((System.nanoTime() % 6_000_000_000L) / 6_000_000_000.0 * 2.0 * Math.PI), frame);
+            }
             vkCmdEndRenderPass(cb);
+            if (processMinecraftFrame) {
+                swapchainReadbacks[frame].record(cb, swapchainImages[index]);
+            }
             checkVk(vkEndCommandBuffer(cb), "vkEndCommandBuffer(frame)");
 
             PointerBuffer cbs = stack.mallocPointer(1);
@@ -1243,6 +1381,10 @@ dependency.get(0)
 
             checkVk(vkResetFences(logicalDevice, stack.longs(inFlightFences[frame])), "vkResetFences(frame)");
             checkVk(vkQueueSubmit(graphicsQueue, submit, inFlightFences[frame]), "vkQueueSubmit(frame)");
+            if (processMinecraftFrame) {
+                pendingReadbacks[frame] = true;
+                lastProcessedMinecraftPreviewCount = uploadedMinecraftPreviewCount;
+            }
             currentFrame = (frame + 1) % MAX_FRAMES_IN_FLIGHT;
 
             org.lwjgl.vulkan.VkPresentInfoKHR present =

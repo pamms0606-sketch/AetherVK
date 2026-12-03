@@ -67,7 +67,45 @@ public final class AetherVK {
             LOGGER.info("[AetherVK] Vulkan is disabled. Launch with -Daethervk.enabled=true to start it.");
             return;
         }
+        if (CAPTURE_WORLD_PREVIEW || SHOW_PROCESSED_FRAME) {
+            configureBridgeResolution();
+        }
         VulkanBootstrap.initialize(LOGGER);
+    }
+
+    /**
+     * Bridge processing size: -Daethervk.bridgeResolution=WIDTHxHEIGHT, or by default Minecraft's
+     * framebuffer size at startup (full resolution). Any later window size is scaled by the blit.
+     */
+    private static void configureBridgeResolution() {
+        var target = Minecraft.getInstance().getMainRenderTarget();
+        int width = target.width;
+        int height = target.height;
+        String requested = System.getProperty("aethervk.bridgeResolution", "").trim();
+        if (!requested.isEmpty()) {
+            String[] parts = requested.toLowerCase(java.util.Locale.ROOT).split("x");
+            try {
+                if (parts.length != 2) {
+                    throw new NumberFormatException(requested);
+                }
+                width = Integer.parseInt(parts[0].trim());
+                height = Integer.parseInt(parts[1].trim());
+            } catch (NumberFormatException invalid) {
+                LOGGER.warn("[AetherVK] Ignoring invalid aethervk.bridgeResolution '{}'; expected e.g. 1280x720.", requested);
+                width = target.width;
+                height = target.height;
+            }
+        }
+        // Keep it sane: Vulkan image limits and the 640x360 fallback if Minecraft reports nothing yet.
+        if (width < 64 || height < 64) {
+            width = 640;
+            height = 360;
+        }
+        width = Math.min(width, 4096);
+        height = Math.min(height, 4096);
+        MinecraftFrameCapture.configureSize(width, height);
+        LOGGER.info("[AetherVK] Bridge resolution: {}x{} (Minecraft framebuffer {}x{}).",
+                width, height, target.width, target.height);
     }
 
     private void onShutdown(GameShuttingDownEvent event) {

@@ -16,9 +16,11 @@ import java.nio.ByteBuffer;
 
 /** Copies a small, throttled preview of Minecraft's OpenGL color target to CPU memory. */
 public final class MinecraftFrameCapture {
-    public static final int WIDTH = 640;
-    public static final int HEIGHT = 360;
-    private static final int BYTE_COUNT = WIDTH * HEIGHT * 4;
+    // Bridge processing size. Chosen once with configureSize() before the first capture; Minecraft's
+    // framebuffer is scaled to it by the blit, so a later window resize does not invalidate it.
+    private static int captureWidth = 640;
+    private static int captureHeight = 360;
+    private static int byteCount = captureWidth * captureHeight * 4;
     private static final long MIN_CAPTURE_INTERVAL_NANOS =
             // Processed output: capture every Minecraft frame; a fixed interval halves the image rate.
             Boolean.getBoolean("aethervk.showProcessedMinecraftFrame") ? 0L : 200_000_000L;
@@ -58,6 +60,20 @@ public final class MinecraftFrameCapture {
 
     private MinecraftFrameCapture() {}
 
+    /** Must be called before Vulkan starts and before the first capture. */
+    public static void configureSize(int width, int height) {
+        if (pixelBuffers[0] != 0 || framebuffer != 0) {
+            throw new IllegalStateException("Capture size must be configured before the first capture.");
+        }
+        captureWidth = width;
+        captureHeight = height;
+        byteCount = Math.multiplyExact(Math.multiplyExact(width, height), 4);
+    }
+
+    public static int width() { return captureWidth; }
+
+    public static int height() { return captureHeight; }
+
     public static void capture(RenderTarget source, Logger logger) {
         if (failed || source == null || source.width <= 0 || source.height <= 0) {
             return;
@@ -93,14 +109,14 @@ public final class MinecraftFrameCapture {
                 GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, source.frameBufferId);
                 GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, framebuffer);
                 blitWithSafeState(() -> GL30.glBlitFramebuffer(0, 0, source.width, source.height,
-                        0, 0, WIDTH, HEIGHT, GL11.GL_COLOR_BUFFER_BIT, GL11.GL_LINEAR));
+                        0, 0, captureWidth, captureHeight, GL11.GL_COLOR_BUFFER_BIT, GL11.GL_LINEAR));
                 GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, framebuffer);
                 GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 1);
                 GL11.glPixelStorei(GL12.GL_PACK_ROW_LENGTH, 0);
                 GL11.glPixelStorei(GL12.GL_PACK_SKIP_ROWS, 0);
                 GL11.glPixelStorei(GL12.GL_PACK_SKIP_PIXELS, 0);
                 GL21.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, pixelBuffers[slot]);
-                GL11.glReadPixels(0, 0, WIDTH, HEIGHT, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, 0L);
+                GL11.glReadPixels(0, 0, captureWidth, captureHeight, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, 0L);
                 readFences[slot] = GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
                 if (readFences[slot] == 0L) {
                     throw new IllegalStateException("OpenGL could not create a fence for a pixel readback.");
@@ -131,7 +147,7 @@ public final class MinecraftFrameCapture {
                 }
                 pixelBuffers[i] = GL15.glGenBuffers();
                 GL21.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, pixelBuffers[i]);
-                GL15.glBufferData(GL21.GL_PIXEL_PACK_BUFFER, BYTE_COUNT, GL15.GL_STREAM_READ);
+                GL15.glBufferData(GL21.GL_PIXEL_PACK_BUFFER, byteCount, GL15.GL_STREAM_READ);
             }
         } finally {
             GL21.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, previousPackBuffer);
@@ -165,12 +181,12 @@ public final class MinecraftFrameCapture {
             ByteBuffer pixels = null;
             try {
                 GL21.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, pixelBuffers[i]);
-                mapped = GL30.glMapBufferRange(GL21.GL_PIXEL_PACK_BUFFER, 0L, BYTE_COUNT, GL30.GL_MAP_READ_BIT);
-                if (mapped == null || mapped.remaining() < BYTE_COUNT) {
+                mapped = GL30.glMapBufferRange(GL21.GL_PIXEL_PACK_BUFFER, 0L, byteCount, GL30.GL_MAP_READ_BIT);
+                if (mapped == null || mapped.remaining() < byteCount) {
                     throw new IllegalStateException("OpenGL could not map a completed pixel readback buffer.");
                 }
-                pixels = MemoryUtil.memAlloc(BYTE_COUNT);
-                mapped.limit(BYTE_COUNT);
+                pixels = MemoryUtil.memAlloc(byteCount);
+                mapped.limit(byteCount);
                 pixels.put(mapped).flip();
                 if (!GL15.glUnmapBuffer(GL21.GL_PIXEL_PACK_BUFFER)) {
                     throw new IllegalStateException("OpenGL reported corrupted pixel readback buffer contents.");
@@ -200,7 +216,7 @@ public final class MinecraftFrameCapture {
             captureCount++;
             if (captureCount == 1 || captureCount % 25 == 0) {
                 logger.info("[AetherVK] Captured Minecraft framebuffer preview {} ({}x{} -> {}x{}).",
-                        captureCount, WIDTH, HEIGHT, WIDTH, HEIGHT);
+                        captureCount, captureWidth, captureHeight, captureWidth, captureHeight);
             }
         }
     }
@@ -217,7 +233,7 @@ public final class MinecraftFrameCapture {
             GlStateManager._bindTexture(texture);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
-            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, WIDTH, HEIGHT, 0,
+            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, captureWidth, captureHeight, 0,
                     GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, (ByteBuffer) null);
 
             framebuffer = GL30.glGenFramebuffers();

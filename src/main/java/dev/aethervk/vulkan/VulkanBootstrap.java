@@ -615,8 +615,8 @@ logger.info("[AetherVK] Selected color space={}", selectedFormat.colorSpace());
             return;
         }
         try {
-            int width = MinecraftFrameCapture.WIDTH;
-            int height = MinecraftFrameCapture.HEIGHT;
+            int width = MinecraftFrameCapture.width();
+            int height = MinecraftFrameCapture.height();
             offscreen = OffscreenTarget.create(logicalDevice, physicalDevice, swapchainFormat, width, height, logger);
             SwapchainReadback[] readbacks = new SwapchainReadback[MAX_FRAMES_IN_FLIGHT];
             swapchainReadbacks = readbacks;

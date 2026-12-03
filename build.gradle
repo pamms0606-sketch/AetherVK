@@ -66,6 +66,8 @@ runs {
                 System.getProperty('aethervk.textureUploadFenceTimeoutNanos', '250000000')
         systemProperty 'aethervk.inspectShaderPack',
                 System.getProperty('aethervk.inspectShaderPack', '')
+        systemProperty 'aethervk.bridgeResolution',
+                System.getProperty('aethervk.bridgeResolution', '')
         systemProperty 'aethervk.windowTest',
                 System.getProperty('aethervk.windowTest', 'false')
         systemProperty 'aethervk.testExitAfterSeconds',

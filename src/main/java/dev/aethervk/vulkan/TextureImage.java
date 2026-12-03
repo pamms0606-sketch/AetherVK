@@ -17,9 +17,10 @@ final class TextureImage {
             || Boolean.getBoolean("aethervk.captureMinecraftFrame");
     private static final long UPDATE_FENCE_TIMEOUT_NANOS = Math.max(1L,
             Long.getLong("aethervk.textureUploadFenceTimeoutNanos", 250_000_000L));
-    private static final int WIDTH = MINECRAFT_PREVIEW_ENABLED ? MinecraftFrameCapture.WIDTH : 16;
-    private static final int HEIGHT = MINECRAFT_PREVIEW_ENABLED ? MinecraftFrameCapture.HEIGHT : 16;
-    private static final int PIXEL_BYTES = WIDTH * HEIGHT * 4;
+    // Set in create(): the bridge capture size, or a 16x16 test texture for the cube.
+    private static int texWidth = 16;
+    private static int texHeight = 16;
+    private static int pixelBytes = texWidth * texHeight * 4;
     private static final int FORMAT = VK_FORMAT_R8G8B8A8_SRGB;
     private static final int FRAMES = TrianglePipeline.FRAMES;
 
@@ -36,9 +37,9 @@ final class TextureImage {
 
     private TextureImage() {}
 
-    static int width() { return WIDTH; }
+    static int width() { return texWidth; }
 
-    static int height() { return HEIGHT; }
+    static int height() { return texHeight; }
 
     static long updateFenceTimeoutNanos() { return UPDATE_FENCE_TIMEOUT_NANOS; }
 
@@ -66,10 +67,10 @@ final class TextureImage {
     }
 
     private static byte[] generatePixels() {
-        byte[] px = new byte[PIXEL_BYTES];
-        for (int y = 0; y < HEIGHT; y++) {
-            for (int x = 0; x < WIDTH; x++) {
-                int i = (y * WIDTH + x) * 4;
+        byte[] px = new byte[pixelBytes];
+        for (int y = 0; y < texHeight; y++) {
+            for (int x = 0; x < texWidth; x++) {
+                int i = (y * texWidth + x) * 4;
                 if (MINECRAFT_PREVIEW_ENABLED) {
                     boolean checker = ((x / 40) + (y / 30)) % 2 == 0;
                     px[i] = (byte) (checker ? 96 : 32);
@@ -81,7 +82,7 @@ final class TextureImage {
                     int red = base + 30;
                     int green = base;
                     int blue = base - 40;
-                    if (x == 0 || y == 0 || x == WIDTH - 1 || y == HEIGHT - 1) {
+                    if (x == 0 || y == 0 || x == texWidth - 1 || y == texHeight - 1) {
                         red = red * 6 / 10;
                         green = green * 6 / 10;
                         blue = blue * 6 / 10;
@@ -108,6 +109,9 @@ final class TextureImage {
     }
 
     static void create(VkDevice device, VkPhysicalDevice physical, VkQueue queue, int queueFamily) {
+        texWidth = MINECRAFT_PREVIEW_ENABLED ? MinecraftFrameCapture.width() : 16;
+        texHeight = MINECRAFT_PREVIEW_ENABLED ? MinecraftFrameCapture.height() : 16;
+        pixelBytes = Math.multiplyExact(Math.multiplyExact(texWidth, texHeight), 4);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             byte[] pixels = generatePixels();
             long size = pixels.length;
@@ -159,7 +163,7 @@ final class TextureImage {
                     .usage(VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)
                     .sharingMode(VK_SHARING_MODE_EXCLUSIVE)
                     .initialLayout(VK_IMAGE_LAYOUT_UNDEFINED);
-            imageInfo.extent().set(WIDTH, HEIGHT, 1);
+            imageInfo.extent().set(texWidth, texHeight, 1);
             check(vkCreateImage(device, imageInfo, null, out), "vkCreateImage(texture)");
             image = out.get(0);
 
@@ -224,7 +228,7 @@ final class TextureImage {
                     .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
                     .mipLevel(0).baseArrayLayer(0).layerCount(1);
             region.get(0).imageOffset().set(0, 0, 0);
-            region.get(0).imageExtent().set(WIDTH, HEIGHT, 1);
+            region.get(0).imageExtent().set(texWidth, texHeight, 1);
             vkCmdCopyBufferToImage(cb, stagingBuffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
 
             barrier.get(0)
@@ -303,7 +307,7 @@ final class TextureImage {
         LongBuffer out = stack.mallocLong(1);
         VkBufferCreateInfo bufferInfo = VkBufferCreateInfo.calloc(stack)
                 .sType$Default()
-                .size(PIXEL_BYTES)
+                .size(pixelBytes)
                 .usage(VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
                 .sharingMode(VK_SHARING_MODE_EXCLUSIVE);
         VkPhysicalDeviceMemoryProperties properties = VkPhysicalDeviceMemoryProperties.malloc(stack);
@@ -332,7 +336,7 @@ final class TextureImage {
             check(vkBindBufferMemory(device, updateBuffers[frame], updateMemories[frame], 0L),
                     "vkBindBufferMemory(frame upload)");
             PointerBuffer mapped = stack.mallocPointer(1);
-            check(vkMapMemory(device, updateMemories[frame], 0L, PIXEL_BYTES, 0, mapped),
+            check(vkMapMemory(device, updateMemories[frame], 0L, pixelBytes, 0, mapped),
                     "vkMapMemory(frame upload)");
             updateMappeds[frame] = mapped.get(0);
 
@@ -351,7 +355,7 @@ final class TextureImage {
     }
 
     static void updatePixels(VkDevice device, VkQueue queue, ByteBuffer pixels, int frame) {
-        if (pixels == null || pixels.remaining() != PIXEL_BYTES || frame < 0 || frame >= FRAMES
+        if (pixels == null || pixels.remaining() != pixelBytes || frame < 0 || frame >= FRAMES
                 || updateMappeds.length != FRAMES || updateCommandBuffers.length != FRAMES) {
             throw new IllegalArgumentException("Minecraft preview pixels have the wrong size or upload resources are unavailable.");
         }
@@ -364,7 +368,7 @@ final class TextureImage {
                         + UPDATE_FENCE_TIMEOUT_NANOS + " ns.");
             }
             check(fenceResult, "vkWaitForFences(frame upload)");
-            MemoryUtil.memCopy(MemoryUtil.memAddress(pixels), updateMappeds[frame], PIXEL_BYTES);
+            MemoryUtil.memCopy(MemoryUtil.memAddress(pixels), updateMappeds[frame], pixelBytes);
             VkCommandBuffer updateCommandBuffer = updateCommandBuffers[frame];
             check(vkResetCommandBuffer(updateCommandBuffer, 0), "vkResetCommandBuffer(texture update)");
             VkCommandBufferBeginInfo beginInfo = VkCommandBufferBeginInfo.calloc(stack)
@@ -399,7 +403,7 @@ final class TextureImage {
                     .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
                     .mipLevel(0).baseArrayLayer(0).layerCount(1);
             region.get(0).imageOffset().set(0, 0, 0);
-            region.get(0).imageExtent().set(WIDTH, HEIGHT, 1);
+            region.get(0).imageExtent().set(texWidth, texHeight, 1);
             vkCmdCopyBufferToImage(updateCommandBuffer, updateBuffers[frame], image,
                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
 

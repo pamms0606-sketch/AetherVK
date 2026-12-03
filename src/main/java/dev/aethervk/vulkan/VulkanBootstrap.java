@@ -84,6 +84,8 @@ public final class VulkanBootstrap {
             || Boolean.getBoolean("aethervk.captureMinecraftFrame");
     private static volatile SwapchainReadback[] swapchainReadbacks = new SwapchainReadback[0];
     private static final boolean[] pendingReadbacks = new boolean[MAX_FRAMES_IN_FLIGHT];
+    private static final long[] pendingReadbackCaptureNanos = new long[MAX_FRAMES_IN_FLIGHT];
+    private static long uploadedCaptureNanos = 0L;
     private static volatile long renderPass;
     private static volatile long[] framebuffers = new long[0];
     private static volatile long testWindow;
@@ -1243,6 +1245,24 @@ dependency.get(0)
         windowTestStep++;
     }
 
+    private static final long SAME_FRAME_READBACK_WAIT_NANOS = 8_000_000L;
+
+    /** Hands a finished swapchain readback to the OpenGL side. The slot's fence must be signaled. */
+    private static void deliverReadback(int frame, Logger logger) {
+        ByteBuffer processedPixels = swapchainReadbacks[frame].copyBytes();
+        if (!readbackSampleLogged) {
+            int sampleOffset = ((swapchainHeight / 3) * swapchainWidth + swapchainWidth / 3) * 4;
+            logger.info("[AetherVK] First processed swapchain sample (BGRA) = {}, {}, {}, {}.",
+                    Byte.toUnsignedInt(processedPixels.get(sampleOffset)),
+                    Byte.toUnsignedInt(processedPixels.get(sampleOffset + 1)),
+                    Byte.toUnsignedInt(processedPixels.get(sampleOffset + 2)),
+                    Byte.toUnsignedInt(processedPixels.get(sampleOffset + 3)));
+            readbackSampleLogged = true;
+        }
+        MinecraftFrameCapture.queueProcessed(processedPixels, pendingReadbackCaptureNanos[frame]);
+        pendingReadbacks[frame] = false;
+    }
+
     public static boolean isRunning() {
         return !drawFailed && logicalDevice != null && graphicsQueue != null && swapchain != 0L;
     }
@@ -1310,18 +1330,7 @@ dependency.get(0)
             checkVk(fenceWait, "vkWaitForFences(frame)");
 
             if (pendingReadbacks[frame]) {
-                ByteBuffer processedPixels = swapchainReadbacks[frame].copyBytes();
-                if (!readbackSampleLogged) {
-                    int sampleOffset = ((swapchainHeight / 3) * swapchainWidth + swapchainWidth / 3) * 4;
-                    logger.info("[AetherVK] First processed swapchain sample (BGRA) = {}, {}, {}, {}.",
-                            Byte.toUnsignedInt(processedPixels.get(sampleOffset)),
-                            Byte.toUnsignedInt(processedPixels.get(sampleOffset + 1)),
-                            Byte.toUnsignedInt(processedPixels.get(sampleOffset + 2)),
-                            Byte.toUnsignedInt(processedPixels.get(sampleOffset + 3)));
-                    readbackSampleLogged = true;
-                }
-                MinecraftFrameCapture.queueProcessed(processedPixels);
-                pendingReadbacks[frame] = false;
+                deliverReadback(frame, logger);
             }
 
             ByteBuffer capturedFrame = MinecraftFrameCapture.takeLatest();
@@ -1329,6 +1338,7 @@ dependency.get(0)
                 try {
                     TextureImage.updatePixels(logicalDevice, graphicsQueue, capturedFrame, frame);
                     uploadedMinecraftPreviewCount++;
+                    uploadedCaptureNanos = MinecraftFrameCapture.takenFrameCaptureNanos();
                     if (uploadedMinecraftPreviewCount == 1 || uploadedMinecraftPreviewCount % 25 == 0) {
                         logger.info("[AetherVK] Uploaded Minecraft preview frame {} to the Vulkan texture.",
                                 uploadedMinecraftPreviewCount);
@@ -1438,6 +1448,14 @@ dependency.get(0)
             if (processMinecraftFrame) {
                 pendingReadbacks[frame] = true;
                 lastProcessedMinecraftPreviewCount = uploadedMinecraftPreviewCount;
+                pendingReadbackCaptureNanos[frame] = uploadedCaptureNanos;
+                // Deliver this frame's readback now instead of when the slot is reused two frames later:
+                // the fence covers only our small GPU job (not presentation), so the wait is short.
+                // If it does not finish in time, the slot-reuse path above delivers it as before.
+                if (vkWaitForFences(logicalDevice, stack.longs(inFlightFences[frame]), true,
+                        SAME_FRAME_READBACK_WAIT_NANOS) == VK_SUCCESS) {
+                    deliverReadback(frame, logger);
+                }
             }
             currentFrame = (frame + 1) % MAX_FRAMES_IN_FLIGHT;
 

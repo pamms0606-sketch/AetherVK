@@ -20,11 +20,23 @@ public final class MinecraftFrameCapture {
     public static final int HEIGHT = 360;
     private static final int BYTE_COUNT = WIDTH * HEIGHT * 4;
     private static final long MIN_CAPTURE_INTERVAL_NANOS =
-            Boolean.getBoolean("aethervk.showProcessedMinecraftFrame") ? 16_666_667L : 200_000_000L;
+            // Processed output: capture every Minecraft frame; a fixed interval halves the image rate.
+            Boolean.getBoolean("aethervk.showProcessedMinecraftFrame") ? 0L : 200_000_000L;
     private static final int PBO_COUNT = 3;
     private static final int[] pixelBuffers = new int[PBO_COUNT];
     private static final long[] readFences = new long[PBO_COUNT];
     private static final boolean[] readPending = new boolean[PBO_COUNT];
+    private static final long[] readIssuedNanos = new long[PBO_COUNT];
+    private static volatile long latestFrameCaptureNanos;
+    private static volatile long takenFrameCaptureNanos;
+    private static volatile long latestProcessedCaptureNanos;
+
+    // Once-per-second bridge statistics (what the player actually sees vs. Minecraft's FPS counter).
+    private static long statsWindowStartNanos;
+    private static int statsNewImages;
+    private static int statsComposites;
+    private static long statsLatencySumNanos;
+    private static long statsLatencyMaxNanos;
 
     private static int framebuffer;
     private static int texture;
@@ -94,6 +106,7 @@ public final class MinecraftFrameCapture {
                     throw new IllegalStateException("OpenGL could not create a fence for a pixel readback.");
                 }
                 readPending[slot] = true;
+                readIssuedNanos[slot] = System.nanoTime();
             } finally {
                 GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, previousPackAlignment);
                 GL11.glPixelStorei(GL12.GL_PACK_ROW_LENGTH, previousPackRowLength);
@@ -179,6 +192,7 @@ public final class MinecraftFrameCapture {
             readPending[i] = false;
             ByteBuffer previous = latestFrame;
             latestFrame = pixels;
+            latestFrameCaptureNanos = readIssuedNanos[i];
             pixels = null;
             if (previous != null) {
                 MemoryUtil.memFree(previous);
@@ -227,13 +241,22 @@ public final class MinecraftFrameCapture {
     public static ByteBuffer takeLatest() {
         ByteBuffer frame = latestFrame;
         latestFrame = null;
+        if (frame != null) {
+            takenFrameCaptureNanos = latestFrameCaptureNanos;
+        }
         return frame;
     }
 
     /** Queues ownership of a Vulkan BGRA8 swapchain readback for the next OpenGL render stage. */
-    public static void queueProcessed(ByteBuffer pixels) {
+    /** Capture time of the frame most recently returned by {@link #takeLatest()}. */
+    public static long takenFrameCaptureNanos() {
+        return takenFrameCaptureNanos;
+    }
+
+    public static void queueProcessed(ByteBuffer pixels, long captureNanos) {
         ByteBuffer previous = latestProcessedFrame;
         latestProcessedFrame = pixels;
+        latestProcessedCaptureNanos = captureNanos;
         if (previous != null) {
             MemoryUtil.memFree(previous);
         }
@@ -279,6 +302,13 @@ public final class MinecraftFrameCapture {
                             GL12_BGRA, GL11.GL_UNSIGNED_BYTE, pixels);
                     hasProcessedFrame = true;
                     lastProcessedUploadNanos = System.nanoTime();
+                    long captureNanos = latestProcessedCaptureNanos;
+                    if (captureNanos != 0L) {
+                        long latency = lastProcessedUploadNanos - captureNanos;
+                        statsLatencySumNanos += latency;
+                        statsLatencyMaxNanos = Math.max(statsLatencyMaxNanos, latency);
+                    }
+                    statsNewImages++;
                 } finally {
                     GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, previousUnpackAlignment);
                     GL11.glPixelStorei(GL12.GL_UNPACK_ROW_LENGTH, previousUnpackRowLength);
@@ -317,6 +347,8 @@ public final class MinecraftFrameCapture {
             blitWithSafeState(() -> GL30.glBlitFramebuffer(0, height, width, 0, 0, 0, target.width, target.height,
                     GL11.GL_COLOR_BUFFER_BIT, GL11.GL_LINEAR));
             processedPresentCount++;
+            statsComposites++;
+            logStatsIfDue(logger);
             if (processedPresentCount == 1 || processedPresentCount % 600 == 0) {
                 logger.info("[AetherVK] Composited Vulkan-processed frame {} onto Minecraft's OpenGL target.", processedPresentCount);
             }
@@ -327,6 +359,31 @@ public final class MinecraftFrameCapture {
     }
 
     private static final int GL12_BGRA = 0x80E1;
+
+    private static void logStatsIfDue(Logger logger) {
+        long now = System.nanoTime();
+        if (statsWindowStartNanos == 0L) {
+            statsWindowStartNanos = now;
+            return;
+        }
+        long elapsed = now - statsWindowStartNanos;
+        if (elapsed < 1_000_000_000L) {
+            return;
+        }
+        double seconds = elapsed / 1_000_000_000.0;
+        logger.info("[AetherVK] Bridge stats: Minecraft {} fps | new Vulkan images {}/s | composites {}/s | "
+                        + "latency capture->screen avg {} ms, max {} ms.",
+                net.minecraft.client.Minecraft.getInstance().getFps(),
+                Math.round(statsNewImages / seconds), Math.round(statsComposites / seconds),
+                statsNewImages == 0 ? "-" : String.format(java.util.Locale.ROOT, "%.1f",
+                        statsLatencySumNanos / 1_000_000.0 / statsNewImages),
+                String.format(java.util.Locale.ROOT, "%.1f", statsLatencyMaxNanos / 1_000_000.0));
+        statsWindowStartNanos = now;
+        statsNewImages = 0;
+        statsComposites = 0;
+        statsLatencySumNanos = 0L;
+        statsLatencyMaxNanos = 0L;
+    }
 
     private static void blitWithSafeState(Runnable blit) {
         boolean scissorWasEnabled = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);

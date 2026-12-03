@@ -123,7 +123,8 @@ public final class AetherVK {
         }
 
         long now = System.nanoTime();
-        if (now - lastDrawNanos < MIN_FRAME_NANOS) {
+        // With processed output, Vulkan must keep pace with Minecraft (FIFO present still caps it at vsync).
+        if (!SHOW_PROCESSED_FRAME && now - lastDrawNanos < MIN_FRAME_NANOS) {
             return;
         }
         lastDrawNanos = now;

@@ -2,26 +2,21 @@
 
 Experimental client-side Vulkan backend prototype for **Minecraft 1.21.1 + NeoForge**.
 
-> This is an experimental development milestone, not a finished shader mod. Minecraft still renders the world with OpenGL. AetherVK can capture that output, process it with a Vulkan fragment shader, and—when `aethervk.showProcessedMinecraftFrame=true` is enabled—copy the result back onto Minecraft's OpenGL target through CPU memory. A separate GLFW Vulkan test window remains available. AetherVK does not parse Iris shader packs or run Bliss/BSL/Complementary. If the Vulkan bridge is unavailable, Minecraft's normal renderer remains active.
+> **Experimental.** Minecraft still renders the world with OpenGL. AetherVK's optional bridge takes each finished OpenGL frame, processes it with a Vulkan fragment shader, and composites the result back over Minecraft's OpenGL image. It is **not** a full Vulkan backend: Vulkan does not draw terrain, entities or anything else of the game, it only post-processes the finished picture. AetherVK does not load Iris/OptiFine shader packs and does not run Bliss, BSL or Complementary. If anything in the bridge is unavailable, Minecraft's normal OpenGL image stays on screen.
 
 ## Current milestone
 
-Vulkan image-processing prototype for Minecraft, with a separate test window:
+Vulkan post-processing bridge for Minecraft, plus a separate Vulkan test window:
 
-- NeoForge client-only mod entry point.
-- LWJGL Vulkan binding aligned to Minecraft 1.21.1's LWJGL 3.3.3 line.
-- macOS Apple Silicon native classifier selected automatically when building on an ARM Mac.
-- Optional Vulkan SDK loader selection through `VULKAN_SDK` or `-Daethervk.vulkanLibrary=...`.
-- Vulkan instance creation, portability-enumeration support, physical-device enumeration, graphics queue-family selection and logical-device creation.
-- Vulkan surface for a separate GLFW window (`GLFW_NO_API`) and a swapchain.
-- Swapchain image views, render pass, framebuffers, command pool and command buffers, semaphores and a fence.
-- A frame loop driven by Minecraft's `RenderFrameEvent.Post` (capped at about 60 frames per second) that presents a rotating, textured cube in preview mode. With processed-screen mode enabled, the separate Vulkan window instead displays the latest processed Minecraft image.
-- Optional 640x360 Minecraft framebuffer capture through a three-buffer OpenGL PBO ring, Vulkan texture upload, custom fragment-shader processing, and CPU readback/composite back to Minecraft at up to 60 captures per second.
-- Swapchain recreation when the window is resized (the triangle keeps its proportions).
-- Vulkan resources are freed when the game shuts down (`GameShuttingDownEvent`).
+- NeoForge client-only mod entry point. Vulkan is opt-in for installed jars (`-Daethervk.enabled=true`; the bridge flags also enable it). `gradle runClient` enables it.
+- LWJGL Vulkan binding aligned to Minecraft 1.21.1's LWJGL 3.3.3 line, bundled in `build/libs/aethervk-0.1.0-all.jar` (classes only; the Vulkan loader comes from `VULKAN_SDK` or the system).
+- Vulkan instance, portability enumeration, device selection (discrete > integrated GPU), logical device, a separate GLFW test window with swapchain, render pass, depth buffer and per-frame synchronization; swapchain recreation on resize; cleanup on shutdown.
+- **Processed-frame bridge** (`-Daethervk.showProcessedMinecraftFrame=true`), described below: every Minecraft frame is processed by a Vulkan fragment shader and composited back, at Minecraft's full framebuffer resolution by default.
+- **GPU interop on macOS** (default when supported): the frame travels between OpenGL and Vulkan through shared IOSurfaces, with no CPU copies and no added frame of delay. Otherwise a CPU path (PBO readback, upload, readback) is used automatically.
+- Optional user SPIR-V fragment shader for the processing step, and a read-only shader-pack inspector.
 - Graceful failure logging and cleanup.
 
-Not done yet: direct GPU interop, replacing Minecraft's renderer, or rendering Minecraft's world natively through Vulkan. The optional bridge uses CPU readback/upload and is intentionally experimental. Known limitation: on macOS the separate test window can freeze while you drag its edge to resize it, then redraws when you let go.
+Not done: rendering Minecraft's world through Vulkan, replacing Minecraft's renderer, or Iris shader-pack compatibility. Known limitation: on macOS the separate test window can freeze while you drag its edge to resize it, then redraws when you let go.
 
 ## Tested on
 
@@ -30,7 +25,18 @@ Not done yet: direct GPU interop, replacing Minecraft's renderer, or rendering M
 - Zulu OpenJDK 21.0.11, LWJGL 3.3.3, Gradle 9.9.1
 - Minecraft 1.21.1, NeoForge 21.1.172
 
-Runtime checks on 2026-11-23: processed-screen mode recorded 850 OpenGL-to-Vulkan captures in about 15 seconds on MoltenVK 1.2.6. The client log contained no capture errors, Vulkan `VUID` messages, or synchronization hazards. This run did not log an explicit validation-layer activation line, so it confirms the absence of reported errors, not that validation was active. Separately, the standalone renderer presented 300 frames and shut down normally on KosmicKrisp 1.4.363, SDK MoltenVK 1.4.2, and LWJGL MoltenVK 1.2.6, with synchronization validation enabled; none of those logs contained hazards or Vulkan validation errors.
+Drivers tested: KosmicKrisp (Vulkan SDK 1.4.363), MoltenVK 1.4.2 (Vulkan SDK) and MoltenVK 1.2.6 (LWJGL's bundled loader, used when `VULKAN_SDK` is not set).
+
+Measurements on 2026-12-03 (MacBook Air M4, processed-frame bridge, world loaded; FPS varies roughly ±10% between runs with chunk loading, weather and temperature):
+
+| Path | Resolution | Minecraft FPS | Delay of the processed image |
+|---|---|---|---|
+| GPU interop (MoltenVK 1.2.6) | 1708x960 | ~92–104 | same frame (bridge work ~4–5 ms per frame) |
+| CPU bridge (MoltenVK 1.2.6) | 1708x960 | ~101 | ~21 ms |
+| CPU bridge (KosmicKrisp) | 1708x960 | ~82 | ~25 ms |
+| CPU bridge (KosmicKrisp) | 1280x720 | ~106 | ~19 ms |
+
+The bridge ran with Khronos synchronization validation on KosmicKrisp (CPU path) and SDK MoltenVK 1.4.2 (GPU interop) with no validation errors or synchronization hazards; the validation layer cannot be loaded with LWJGL's MoltenVK 1.2.6. Colors and orientation were checked visually by the author on both paths.
 
 Other setups have not been tested.
 
@@ -63,7 +69,7 @@ If you use IntelliJ IDEA, open this directory as a Gradle project and let it imp
 gradle runClient
 ```
 
-Use a clean NeoForge 1.21.1 profile for initial testing. Read `latest.log` and search for `[AetherVK]`. A separate window titled "AetherVK Vulkan Test" should appear next to Minecraft. In preview mode it shows a rotating textured cube; processed-screen mode shows the latest captured Minecraft image.
+Use a clean NeoForge 1.21.1 profile for initial testing. Read `latest.log` and search for `[AetherVK]`. A separate window titled "AetherVK Vulkan Test" should appear next to Minecraft. It shows a rotating textured cube, or the processed image with `-Daethervk.captureMinecraftFrame=true`. With `-Daethervk.showProcessedMinecraftFrame=true` the window stays hidden and the processed image appears in Minecraft itself.
 
 ## Shaders
 
@@ -90,33 +96,38 @@ gradle -Daethervk.inspectShaderPack='ExamplePack.zip' runClient
 
 It looks for a `shaders/` folder, lists shader source files, and reads a bounded `shaders.properties` file. It does not extract pack files, compile them, or connect them to rendering. Folder and ZIP scanning are limited to 20,000 entries; properties files are limited to 256 KiB. This is a diagnostic foundation, not Iris compatibility.
 
-### Minecraft render bridge checkpoint
-
-The client listens to NeoForge's `RenderLevelStageEvent.AFTER_LEVEL`. To enable the experimental bridge, start the development client with:
-
-```bash
-gradle -Daethervk.captureMinecraftFrame=true runClient
-```
-
-When a world is open, AetherVK downsamples the main OpenGL target to 640x360 and transfers it to the Vulkan preview texture. Preview-only capture is capped at five times per second. With processed screen output enabled, it captures up to 60 times per second; the separate Vulkan window displays the latest processed image full-screen. Minecraft's own world renderer remains OpenGL. The bridge is off by default because readback can affect frame time.
-
-Without either Minecraft capture option, the standalone test window keeps its original 640x480 size, the cube uses back-face culling, and the test texture remains 16x16. The 640x360 texture, 640x360 window, and no-culling pipeline are enabled only when `aethervk.captureMinecraftFrame` or `aethervk.showProcessedMinecraftFrame` is set.
-
-### Optional processed Vulkan output on the Minecraft screen
-
-On the tested Apple Silicon setup, an additional experimental mode can send the fragment-shader result back to Minecraft's OpenGL target:
+### Processed-frame bridge (Vulkan post-processing of Minecraft's frame)
 
 ```bash
 gradle -Daethervk.showProcessedMinecraftFrame=true runClient
 ```
 
-This option also enables the 640x360 source capture. AetherVK queues OpenGL readbacks in three pixel-buffer objects (PBOs), sends completed captures through its Vulkan full-screen sampling path, copies the BGRA8 sRGB swapchain image to CPU memory, then uploads and blits that image over Minecraft's world target. Captures are capped at 60 per second and skip a capture if all PBOs are still busy. A runtime session on MoltenVK 1.2.6 captured 850 frames in about 15 seconds; actual rate depends on the computer and game load. The client log showed no capture errors, Vulkan `VUID` messages, or synchronization hazards, though it did not explicitly confirm validation-layer activation. On readback, AetherVK forces alpha to opaque so a zero alpha value in the captured Minecraft color buffer cannot reveal the separate Vulkan window through the platform compositor. If the surface cannot copy swapchain images or exposes a different format, AetherVK logs why it disabled the screen bridge and leaves Minecraft's normal OpenGL rendering active.
+What happens each frame, at NeoForge's `RenderLevelStageEvent.AFTER_LEVEL` (after Minecraft has drawn the world with OpenGL, before the HUD):
 
-The texture upload fence wait is limited to 250 ms. If it times out, AetherVK logs an error and disables only the Minecraft capture/composition bridge, leaving Minecraft's OpenGL renderer active. For timeout stress checks, the wait can be shortened with `-Daethervk.textureUploadFenceTimeoutNanos=<nanoseconds>`; the default remains 250,000,000 ns.
+1. Minecraft's OpenGL color target is copied (scaled) to the bridge size.
+2. Vulkan samples that image in a full-screen pass with the fragment shader (the bundled one, or your own SPIR-V; see above) into an offscreen image. Nothing is presented to the test window, so Vulkan does not limit Minecraft's frame rate; the test window stays hidden.
+3. The result is copied back and blitted over Minecraft's OpenGL target (flipping Y). Minecraft then draws its HUD on top and presents as usual.
 
-The processed image currently fills the Vulkan window and is then stretched to fill Minecraft's render target. If those two framebuffers have different aspect ratios, the displayed image is distorted. Keep the Vulkan test window and Minecraft framebuffer at matching aspect ratios when using processed screen output; aspect-preserving letterboxing is a future improvement.
+Two transports, chosen automatically:
 
-This is a proof of the image round-trip, not a Vulkan renderer for Minecraft: the game still renders the world with OpenGL, this mode performs CPU readback/upload, and custom fragment shaders must use AetherVK's preview interface. It does not load Iris/OptiFine shader packs. Driver behavior, color-space matching, orientation, and frame-time impact still require runtime verification on each supported setup.
+- **GPU interop (macOS, default when supported).** Two BGRA8 IOSurfaces are shared: OpenGL sees them as `GL_TEXTURE_RECTANGLE` textures (`CGLTexImageIOSurface2D`), Vulkan imports them as images through `VK_EXT_metal_objects`. OpenGL and Vulkan are synchronized on the CPU with `glFenceSync`/`glClientWaitSync` and a Vulkan fence, so the processed image is composited in the same frame it was captured. Requires a driver with `VK_EXT_metal_objects` (MoltenVK, including LWJGL's MoltenVK 1.2.6). KosmicKrisp does not expose it and uses the CPU path. A short self-test runs at startup; if it fails, the CPU path is used. Force the CPU path with `-Daethervk.gpuInterop=false`.
+- **CPU path.** OpenGL reads the frame into a ring of three pixel-buffer objects, Vulkan uploads it to a texture, processes it, and copies the result to host memory; OpenGL uploads and blits it. The processed image arrives about one to two frames late (~20 ms measured).
+
+Resolution: by default the bridge uses Minecraft's framebuffer size at startup (full resolution). Choose another size with `-Daethervk.bridgeResolution=1280x720` (faster, slightly softer). If the Minecraft window is later resized, the processed image is scaled to it; an aspect-ratio change stretches it until the next start.
+
+Logs: search `latest.log` for `[AetherVK]`. Once per second the bridge logs `Bridge stats` (CPU path: FPS, new Vulkan images per second, capture-to-screen latency) or `Interop stats` (GPU path: FPS, images per second, bridge time per frame).
+
+Safety: the texture upload fence wait of the CPU path is limited to 250 ms (`-Daethervk.textureUploadFenceTimeoutNanos=<ns>`); on timeout only the bridge is disabled. Readback forces alpha to opaque. If the Vulkan output format is not BGRA8 sRGB, the bridge disables itself and Minecraft's image is left untouched.
+
+This proves that a Vulkan shader can process Minecraft's picture every frame with low overhead. It is still not a Vulkan renderer for Minecraft, and custom fragment shaders must use AetherVK's interface; Iris/OptiFine packs are not supported.
+
+### Preview-only capture
+
+```bash
+gradle -Daethervk.captureMinecraftFrame=true runClient
+```
+
+Captures Minecraft's frame up to five times per second and shows the Vulkan-processed result in the separate test window only; Minecraft's screen is not modified. Without either capture option, the test window shows a rotating textured cube.
 
 ## macOS SDK configuration
 
@@ -132,7 +143,7 @@ Do not copy random Vulkan `.dylib` files into the Minecraft installation. Use th
 
 1. **0.1 — Vulkan bootstrap:** instance + physical/logical device. Done.
 2. **0.2 to 0.9 — Standalone presentation test:** surface, swapchain, image views, command buffers, synchronization, render pass, framebuffers, a clear-and-present test, a first triangle (vertex buffer, graphics pipeline, GLSL shaders), rotation through a push constant, swapchain recreation on resize and a clean shutdown, all in a separate window. Done.
-3. **0.3 — Preview render bridge:** `AFTER_LEVEL` captures Minecraft's OpenGL target at 640x360 up to 5 times/s in preview-only mode, uploads pixels to a Vulkan texture, and lets a custom SPIR-V fragment shader process the texture. Optional screen mode captures up to 60 times/s and copies a BGRA8 sRGB swapchain image through CPU memory back to Minecraft's OpenGL target. A runtime session on MoltenVK 1.2.6 reached about 55 captures/s with no reported capture errors, `VUID`s, or synchronization hazards; explicit validation-layer activation was not confirmed in that run. Correct texture colors and world imagery were previously confirmed in the preview; the 60 Hz change still needs visual verification. Minecraft's world renderer remains OpenGL; direct GPU interop and renderer replacement remain future work.
+3. **Processed-frame bridge:** Vulkan fragment-shader post-processing of every Minecraft frame, composited back over Minecraft's OpenGL image at full resolution; offscreen Vulkan rendering (no vsync limit); GPU interop through IOSurfaces on macOS with automatic CPU fallback. Done and visually verified on the tested Mac. Minecraft's world renderer remains OpenGL.
 4. **Initial shader-pack inspector:** safely find `shaders/` in folders and ZIPs, list shader source files, and read a bounded `shaders.properties` file. Inspection is complete; preprocessing, program parsing, GLSL compilation, and use in rendering remain future work.
 5. **Iris compatibility layer:** implement program/pass scheduling, uniforms, samplers, image formats, shadow passes and G-buffer semantics.
 6. **Shader coverage:** test simple packs first, then progressively test BSL, Complementary and Bliss. Compatibility will be feature-by-feature, not guaranteed for every pack.

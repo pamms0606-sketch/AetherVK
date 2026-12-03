@@ -34,3 +34,20 @@ salida.txt
 *.java.*
 skills-lock.json
 gradle/
+
+# Logs and generated output (kept locally, not versioned)
+/log-*.txt
+compile.txt
+standalone/logs/
+verification-logs/
+/capabilities/
+*.frag.spv.custom*
+
+# Local tools and scratch
+work/
+test.sh
+Claude outputs/
+
+# Private: personal project notes and the AI-team message bridge
+CLAUDE.md
+aethervk-bridge/

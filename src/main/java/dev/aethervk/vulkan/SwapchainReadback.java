@@ -83,6 +83,33 @@ final class SwapchainReadback {
         }
     }
 
+    /**
+     * P5 path: copies an image that is already in TRANSFER_SRC_OPTIMAL (the offscreen render pass leaves
+     * it there) and makes the bytes visible to the CPU after the frame fence.
+     */
+    void recordFromTransferSource(VkCommandBuffer commandBuffer, long image) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack);
+            region.get(0).bufferOffset(0L).bufferRowLength(0).bufferImageHeight(0)
+                    .imageSubresource(s -> s.set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1))
+                    .imageOffset(o -> o.set(0, 0, 0))
+                    .imageExtent(e -> e.set(width, height, 1));
+            vkCmdCopyImageToBuffer(commandBuffer, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, region);
+            VkBufferMemoryBarrier.Buffer toHost = VkBufferMemoryBarrier.calloc(1, stack);
+            toHost.get(0).sType$Default()
+                    .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_HOST_READ_BIT)
+                    .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .buffer(buffer).offset(0L).size(VK_WHOLE_SIZE);
+            // HOST: CPU reads the buffer after the fence. COLOR_ATTACHMENT_OUTPUT: the next frame's render
+            // pass rewrites this image, so it must wait for this copy (write-after-read).
+            vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    0, null, toHost, null);
+        }
+    }
+
     void record(VkCommandBuffer commandBuffer, long image) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkImageMemoryBarrier.Buffer toTransfer = VkImageMemoryBarrier.calloc(1, stack);

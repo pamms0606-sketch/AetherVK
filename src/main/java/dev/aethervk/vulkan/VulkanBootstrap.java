@@ -83,6 +83,8 @@ public final class VulkanBootstrap {
     private static final boolean MINECRAFT_FRAME_ENABLED = SHOW_PROCESSED_FRAME
             || Boolean.getBoolean("aethervk.captureMinecraftFrame");
     private static volatile SwapchainReadback[] swapchainReadbacks = new SwapchainReadback[0];
+    /** P5: the bridge renders here, not into the test window, so it is not tied to that window's vsync. */
+    private static volatile OffscreenTarget offscreen;
     private static final boolean[] pendingReadbacks = new boolean[MAX_FRAMES_IN_FLIGHT];
     private static final long[] pendingReadbackCaptureNanos = new long[MAX_FRAMES_IN_FLIGHT];
     private static long uploadedCaptureNanos = 0L;
@@ -170,7 +172,9 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
                 instance = new VkInstance(instanceOut.get(0), createInfo);
                 GLFW.glfwDefaultWindowHints();
                 GLFW.glfwWindowHint(GLFW.GLFW_CLIENT_API, GLFW.GLFW_NO_API);
-                GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_TRUE);
+                // In bridge mode the Vulkan output goes back into Minecraft (offscreen), so the test window
+                // would only show a frozen image: keep it hidden. It still provides the surface/swapchain.
+                GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, SHOW_PROCESSED_FRAME ? GLFW.GLFW_FALSE : GLFW.GLFW_TRUE);
 
                 testWindow = GLFW.glfwCreateWindow(
                         640,
@@ -604,23 +608,23 @@ logger.info("[AetherVK] Selected color space={}", selectedFormat.colorSpace());
         if (!SHOW_PROCESSED_FRAME) {
             return;
         }
-        if (!swapchainSupportsTransferSource) {
-            logger.warn("[AetherVK] Processed Minecraft screen output disabled: the swapchain cannot be copied to a readback buffer.");
-            return;
-        }
+        // The offscreen pass must be render-pass compatible with the pipeline (built for the swapchain
+        // format), and the OpenGL side uploads BGRA8: so the swapchain format must be BGRA8 sRGB.
         if (swapchainFormat != VK_FORMAT_B8G8R8A8_SRGB) {
             logger.warn("[AetherVK] Processed Minecraft screen output disabled: format {} is unsupported (requires BGRA8 sRGB).", swapchainFormat);
             return;
         }
         try {
+            int width = MinecraftFrameCapture.WIDTH;
+            int height = MinecraftFrameCapture.HEIGHT;
+            offscreen = OffscreenTarget.create(logicalDevice, physicalDevice, swapchainFormat, width, height, logger);
             SwapchainReadback[] readbacks = new SwapchainReadback[MAX_FRAMES_IN_FLIGHT];
             swapchainReadbacks = readbacks;
             for (int i = 0; i < readbacks.length; i++) {
-                readbacks[i] = SwapchainReadback.create(logicalDevice, physicalDevice,
-                        swapchainWidth, swapchainHeight);
+                readbacks[i] = SwapchainReadback.create(logicalDevice, physicalDevice, width, height);
             }
-            logger.info("[AetherVK] Vulkan-to-OpenGL processed output enabled at {}x{} (BGRA8 sRGB readback).",
-                    swapchainWidth, swapchainHeight);
+            logger.info("[AetherVK] Vulkan-to-OpenGL processed output enabled at {}x{} (offscreen, BGRA8 sRGB readback).",
+                    width, height);
         } catch (RuntimeException error) {
             destroyProcessedReadbacks(logger);
             logger.warn("[AetherVK] Processed Minecraft screen output unavailable; keeping the separate Vulkan preview as fallback.", error);
@@ -635,6 +639,11 @@ logger.info("[AetherVK] Selected color space={}", selectedFormat.colorSpace());
         }
         swapchainReadbacks = new SwapchainReadback[0];
         java.util.Arrays.fill(pendingReadbacks, false);
+        OffscreenTarget target = offscreen;
+        offscreen = null;
+        if (target != null) {
+            target.destroy(logger);
+        }
     }
 
     private static void createRenderPassAndFramebuffers(Logger logger, MemoryStack stack) {
@@ -1247,11 +1256,48 @@ dependency.get(0)
 
     private static final long SAME_FRAME_READBACK_WAIT_NANOS = 8_000_000L;
 
+    /**
+     * P5 bridge frame: process the newest Minecraft capture into the offscreen target and read it back.
+     * No acquire/present, so Minecraft is not limited by the test window's vsync. Does nothing when no
+     * new capture was uploaded since the last processed one.
+     */
+    private static void drawOffscreenFrame(MemoryStack stack, int frame, Logger logger) {
+        if (uploadedMinecraftPreviewCount <= lastProcessedMinecraftPreviewCount) {
+            return;
+        }
+        VkCommandBuffer cb = commandBuffers[frame];
+        checkVk(vkResetCommandBuffer(cb, 0), "vkResetCommandBuffer(offscreen)");
+        checkVk(vkBeginCommandBuffer(cb, VkCommandBufferBeginInfo.calloc(stack).sType$Default()),
+                "vkBeginCommandBuffer(offscreen)");
+        offscreen.record(cb, frame);
+        swapchainReadbacks[frame].recordFromTransferSource(cb, offscreen.colorImage());
+        checkVk(vkEndCommandBuffer(cb), "vkEndCommandBuffer(offscreen)");
+
+        VkSubmitInfo submit = VkSubmitInfo.calloc(stack)
+                .sType$Default()
+                .pCommandBuffers(stack.pointers(cb));
+        checkVk(vkResetFences(logicalDevice, stack.longs(inFlightFences[frame])), "vkResetFences(offscreen)");
+        checkVk(vkQueueSubmit(graphicsQueue, submit, inFlightFences[frame]), "vkQueueSubmit(offscreen)");
+        pendingReadbacks[frame] = true;
+        lastProcessedMinecraftPreviewCount = uploadedMinecraftPreviewCount;
+        pendingReadbackCaptureNanos[frame] = uploadedCaptureNanos;
+        if (vkWaitForFences(logicalDevice, stack.longs(inFlightFences[frame]), true,
+                SAME_FRAME_READBACK_WAIT_NANOS) == VK_SUCCESS) {
+            deliverReadback(frame, logger);
+        }
+        currentFrame = (frame + 1) % MAX_FRAMES_IN_FLIGHT;
+
+        frameCounter++;
+        if (frameCounter == 1 || frameCounter % 600 == 0) {
+            logger.info("[AetherVK] Offscreen bridge frame {} processed.", frameCounter);
+        }
+    }
+
     /** Hands a finished swapchain readback to the OpenGL side. The slot's fence must be signaled. */
     private static void deliverReadback(int frame, Logger logger) {
         ByteBuffer processedPixels = swapchainReadbacks[frame].copyBytes();
         if (!readbackSampleLogged) {
-            int sampleOffset = ((swapchainHeight / 3) * swapchainWidth + swapchainWidth / 3) * 4;
+            int sampleOffset = ((processedHeight() / 3) * processedWidth() + processedWidth() / 3) * 4;
             logger.info("[AetherVK] First processed swapchain sample (BGRA) = {}, {}, {}, {}.",
                     Byte.toUnsignedInt(processedPixels.get(sampleOffset)),
                     Byte.toUnsignedInt(processedPixels.get(sampleOffset + 1)),
@@ -1285,11 +1331,13 @@ dependency.get(0)
     }
 
     public static int processedWidth() {
-        return swapchainWidth;
+        OffscreenTarget target = offscreen;
+        return target != null ? target.width() : swapchainWidth;
     }
 
     public static int processedHeight() {
-        return swapchainHeight;
+        OffscreenTarget target = offscreen;
+        return target != null ? target.height() : swapchainHeight;
     }
 
     public static void drawFrame(Logger logger) {
@@ -1352,6 +1400,11 @@ dependency.get(0)
                 } finally {
                     MemoryUtil.memFree(capturedFrame);
                 }
+            }
+
+            if (offscreen != null && isProcessedOutputAvailable()) {
+                drawOffscreenFrame(stack, frame, logger);
+                return;
             }
 
             IntBuffer imageIndex = stack.mallocInt(1);

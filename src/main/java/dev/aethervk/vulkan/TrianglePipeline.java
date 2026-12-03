@@ -614,18 +614,23 @@ final class TrianglePipeline {
 
     /** Draws the sampled Minecraft image across the Vulkan viewport for the optional screen bridge. */
     static void recordFullscreen(VkCommandBuffer commandBuffer, int frame) {
+        recordFullscreen(commandBuffer, frame, extentW, extentH);
+    }
+
+    /** Same, with an explicit viewport size (used by the P5 offscreen target). */
+    static void recordFullscreen(VkCommandBuffer commandBuffer, int frame, int targetWidth, int targetHeight) {
         if (pipeline == 0L || vertexBuffer == 0L || frame < 0 || frame >= FRAMES) {
             return;
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
-            viewport.get(0).x(0f).y(0f).width((float) extentW).height((float) extentH)
+            viewport.get(0).x(0f).y(0f).width((float) targetWidth).height((float) targetHeight)
                     .minDepth(0f).maxDepth(1f);
             vkCmdSetViewport(commandBuffer, 0, viewport);
             VkRect2D.Buffer scissor = VkRect2D.calloc(1, stack);
             scissor.get(0).offset().set(0, 0);
-            scissor.get(0).extent().set(extentW, extentH);
+            scissor.get(0).extent().set(targetWidth, targetHeight);
             vkCmdSetScissor(commandBuffer, 0, scissor);
             vkCmdBindVertexBuffers(commandBuffer, 0, stack.longs(vertexBuffer), stack.longs(0L));
 

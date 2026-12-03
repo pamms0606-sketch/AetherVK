@@ -66,6 +66,10 @@ runs {
                 System.getProperty('aethervk.textureUploadFenceTimeoutNanos', '250000000')
         systemProperty 'aethervk.inspectShaderPack',
                 System.getProperty('aethervk.inspectShaderPack', '')
+        systemProperty 'aethervk.windowTest',
+                System.getProperty('aethervk.windowTest', 'false')
+        systemProperty 'aethervk.testExitAfterSeconds',
+                System.getProperty('aethervk.testExitAfterSeconds', '0')
         workingDirectory project.layout.projectDirectory.dir('run').dir(name)
         modSource project.sourceSets.main
 

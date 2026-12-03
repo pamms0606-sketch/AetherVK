@@ -1209,6 +1209,40 @@ dependency.get(0)
     private static int lastFbW = 0;
     private static int lastFbH = 0;
 
+    private static final boolean WINDOW_TEST = Boolean.getBoolean("aethervk.windowTest");
+    private static long windowTestStartNanos = 0L;
+    private static int windowTestStep = 0;
+
+    /**
+     * Opt-in scripted test (-Daethervk.windowTest=true): resizes, minimizes and restores the Vulkan
+     * window so resize/stale-frame handling can be checked without manual input. Call once per frame.
+     */
+    public static void tickWindowTest(Logger logger) {
+        if (!WINDOW_TEST || testWindow == 0L || windowTestStep >= 4) {
+            return;
+        }
+        long now = System.nanoTime();
+        if (windowTestStartNanos == 0L) {
+            windowTestStartNanos = now;
+            logger.info("[AetherVK] Window test started.");
+            return;
+        }
+        double seconds = (now - windowTestStartNanos) / 1_000_000_000.0;
+        double[] stepAt = {5.0, 10.0, 15.0, 20.0};
+        if (seconds < stepAt[windowTestStep]) {
+            return;
+        }
+        switch (windowTestStep) {
+            case 0 -> GLFW.glfwSetWindowSize(testWindow, 800, 450);
+            case 1 -> GLFW.glfwIconifyWindow(testWindow);
+            case 2 -> GLFW.glfwRestoreWindow(testWindow);
+            default -> GLFW.glfwSetWindowSize(testWindow, 960, 540);
+        }
+        String[] names = {"resize to 800x450", "minimize", "restore", "resize to 960x540"};
+        logger.info("[AetherVK] Window test step {}: {}.", windowTestStep + 1, names[windowTestStep]);
+        windowTestStep++;
+    }
+
     public static boolean isRunning() {
         return !drawFailed && logicalDevice != null && graphicsQueue != null && swapchain != 0L;
     }

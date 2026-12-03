@@ -35,6 +35,7 @@ public final class MinecraftFrameCapture {
     private static boolean hasProcessedFrame;
     private static long processedPresentCount;
     private static long lastProcessedUploadNanos;
+    private static boolean compositingPaused;
     /** Stop compositing when Vulkan has not produced a frame recently (minimized/occluded window). */
     private static final long PROCESSED_STALE_NANOS = 250_000_000L;
     private static long lastCaptureNanos;
@@ -293,7 +294,17 @@ public final class MinecraftFrameCapture {
                 MemoryUtil.memFree(pixels);
             }
         }
-        if (!hasProcessedFrame || System.nanoTime() - lastProcessedUploadNanos > PROCESSED_STALE_NANOS) {
+        if (!hasProcessedFrame) {
+            return;
+        }
+        boolean stale = System.nanoTime() - lastProcessedUploadNanos > PROCESSED_STALE_NANOS;
+        if (stale != compositingPaused) {
+            compositingPaused = stale;
+            logger.info(stale
+                    ? "[AetherVK] No fresh Vulkan output for 250 ms; pausing composition (vanilla image shown)."
+                    : "[AetherVK] Fresh Vulkan output again; composition resumed.");
+        }
+        if (stale) {
             return;
         }
 

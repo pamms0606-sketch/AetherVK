@@ -32,6 +32,11 @@ public final class AetherVK {
     private static final boolean VULKAN_ENABLED = Boolean.getBoolean("aethervk.enabled")
             || CAPTURE_WORLD_PREVIEW || SHOW_PROCESSED_FRAME;
 
+    /** Test only: quit Minecraft cleanly N seconds after the first world frame (0 = never). */
+    private static final long TEST_EXIT_AFTER_SECONDS = Long.getLong("aethervk.testExitAfterSeconds", 0L);
+    private long firstWorldFrameNanos = 0L;
+    private boolean testExitRequested = false;
+
     private boolean initialized = false;
     private boolean bridgeStageReported = false;
     private long lastDrawNanos = 0L;
@@ -90,6 +95,16 @@ public final class AetherVK {
             bridgeStageReported = true;
             LOGGER.info("[AetherVK] Minecraft render bridge checkpoint reached at AFTER_LEVEL (framebuffer={}x{}).",
                     target.viewWidth, target.viewHeight);
+        }
+        if (firstWorldFrameNanos == 0L) {
+            firstWorldFrameNanos = System.nanoTime();
+        }
+        VulkanBootstrap.tickWindowTest(LOGGER);
+        if (TEST_EXIT_AFTER_SECONDS > 0 && !testExitRequested
+                && System.nanoTime() - firstWorldFrameNanos > TEST_EXIT_AFTER_SECONDS * 1_000_000_000L) {
+            testExitRequested = true;
+            LOGGER.info("[AetherVK] Test exit: stopping Minecraft after {} s in the world.", TEST_EXIT_AFTER_SECONDS);
+            Minecraft.getInstance().stop();
         }
         if (initialized && VulkanBootstrap.isMinecraftBridgeEnabled()) {
             if (CAPTURE_WORLD_PREVIEW || SHOW_PROCESSED_FRAME) {

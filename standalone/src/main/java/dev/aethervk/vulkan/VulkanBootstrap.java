@@ -295,7 +295,7 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
                     name, deviceTypeName(properties.deviceType()), queueFamilyIndex);
             logDriverProperties(logger, stack, candidateDevice, properties, i);
             if (queueFamilyIndex >= 0) {
-                candidates.add(new DeviceCandidate(candidateDevice, name, queueFamilyIndex));
+                candidates.add(new DeviceCandidate(candidateDevice, name, queueFamilyIndex, properties.deviceType()));
             }
         }
 
@@ -303,8 +303,15 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
             throw new IllegalStateException("No Vulkan physical device exposes a graphics queue.");
         }
 
+        // Prefer discrete > integrated > virtual > other > CPU (e.g. llvmpipe on Linux). Stable for ties.
         DeviceCandidate selected = candidates.get(0);
-        logger.info("[AetherVK] Selected device: '{}' (first candidate with a graphics queue).", selected.name());
+        for (DeviceCandidate candidate : candidates) {
+            if (deviceTypeScore(candidate.type()) > deviceTypeScore(selected.type())) {
+                selected = candidate;
+            }
+        }
+        logger.info("[AetherVK] Selected device: '{}' ({}) out of {} candidate(s) with a graphics queue.",
+                selected.name(), deviceTypeName(selected.type()), candidates.size());
         Set<String> deviceExtensions = enumerateDeviceExtensions(selected.device(), stack);
         List<String> enabledNames = new ArrayList<>();
         if (!deviceExtensions.contains("VK_KHR_swapchain")) {
@@ -629,9 +636,12 @@ logger.info("[AetherVK] Selected color space={}", selectedFormat.colorSpace());
 dependency.get(0)
         .srcSubpass(VK_SUBPASS_EXTERNAL)
         .dstSubpass(0)
-        .srcStageMask(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT)
-        .srcAccessMask(0)
-        .dstStageMask(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT)
+        // Depth: the previous frame's late-test writes must finish before this frame clears depth (WAW).
+        .srcStageMask(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT)
+        .srcAccessMask(VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
+        .dstStageMask(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT)
         .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
         VkRenderPassCreateInfo renderPassInfo =
                 VkRenderPassCreateInfo.calloc(stack)
@@ -950,6 +960,16 @@ dependency.get(0)
         return names;
     }
 
+    private static int deviceTypeScore(int type) {
+        return switch (type) {
+            case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU -> 4;
+            case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU -> 3;
+            case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU -> 2;
+            case VK_PHYSICAL_DEVICE_TYPE_CPU -> 0;
+            default -> 1;
+        };
+    }
+
     private static String deviceTypeName(int type) {
         return switch (type) {
             case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU -> "discrete GPU";
@@ -1139,5 +1159,5 @@ dependency.get(0)
     }
 
 
-    private record DeviceCandidate(VkPhysicalDevice device, String name, int graphicsQueueFamily) {}
+    private record DeviceCandidate(VkPhysicalDevice device, String name, int graphicsQueueFamily, int type) {}
 }

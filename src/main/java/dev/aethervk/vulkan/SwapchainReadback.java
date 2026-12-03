@@ -7,6 +7,8 @@ import org.lwjgl.vulkan.*;
 import org.slf4j.Logger;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.IntBuffer;
 import java.nio.LongBuffer;
 
 import static org.lwjgl.vulkan.VK10.*;
@@ -41,33 +43,43 @@ final class SwapchainReadback {
                     .sharingMode(VK_SHARING_MODE_EXCLUSIVE);
             check(vkCreateBuffer(device, info, null, out), "vkCreateBuffer(readback)");
             long buffer = out.get(0);
-
-            VkMemoryRequirements requirements = VkMemoryRequirements.malloc(stack);
-            vkGetBufferMemoryRequirements(device, buffer, requirements);
-            VkPhysicalDeviceMemoryProperties properties = VkPhysicalDeviceMemoryProperties.malloc(stack);
-            vkGetPhysicalDeviceMemoryProperties(physical, properties);
-            int memoryType = -1;
-            for (int i = 0; i < properties.memoryTypeCount(); i++) {
-                int flags = properties.memoryTypes(i).propertyFlags();
-                if ((requirements.memoryTypeBits() & (1 << i)) != 0
-                        && (flags & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
-                        == (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
-                    memoryType = i;
-                    break;
+            long memory = 0L;
+            try {
+                VkMemoryRequirements requirements = VkMemoryRequirements.malloc(stack);
+                vkGetBufferMemoryRequirements(device, buffer, requirements);
+                VkPhysicalDeviceMemoryProperties properties = VkPhysicalDeviceMemoryProperties.malloc(stack);
+                vkGetPhysicalDeviceMemoryProperties(physical, properties);
+                int wanted = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+                int memoryType = -1;
+                // Prefer HOST_CACHED: CPU reads from uncached memory are slow on discrete GPUs.
+                for (int pass = 0; pass < 2 && memoryType < 0; pass++) {
+                    int flagsWanted = pass == 0 ? wanted | VK_MEMORY_PROPERTY_HOST_CACHED_BIT : wanted;
+                    for (int i = 0; i < properties.memoryTypeCount(); i++) {
+                        int flags = properties.memoryTypes(i).propertyFlags();
+                        if ((requirements.memoryTypeBits() & (1 << i)) != 0 && (flags & flagsWanted) == flagsWanted) {
+                            memoryType = i;
+                            break;
+                        }
+                    }
                 }
-            }
-            if (memoryType < 0) {
+                if (memoryType < 0) {
+                    throw new IllegalStateException("No host-visible coherent memory for swapchain readback.");
+                }
+                VkMemoryAllocateInfo allocation = VkMemoryAllocateInfo.calloc(stack)
+                        .sType$Default().allocationSize(requirements.size()).memoryTypeIndex(memoryType);
+                check(vkAllocateMemory(device, allocation, null, out), "vkAllocateMemory(readback)");
+                memory = out.get(0);
+                check(vkBindBufferMemory(device, buffer, memory, 0L), "vkBindBufferMemory(readback)");
+                PointerBuffer mappedOut = stack.mallocPointer(1);
+                check(vkMapMemory(device, memory, 0L, size, 0, mappedOut), "vkMapMemory(readback)");
+                return new SwapchainReadback(device, width, height, size, buffer, memory, mappedOut.get(0));
+            } catch (RuntimeException error) {
                 vkDestroyBuffer(device, buffer, null);
-                throw new IllegalStateException("No host-visible coherent memory for swapchain readback.");
+                if (memory != 0L) {
+                    vkFreeMemory(device, memory, null);
+                }
+                throw error;
             }
-            VkMemoryAllocateInfo allocation = VkMemoryAllocateInfo.calloc(stack)
-                    .sType$Default().allocationSize(requirements.size()).memoryTypeIndex(memoryType);
-            check(vkAllocateMemory(device, allocation, null, out), "vkAllocateMemory(readback)");
-            long memory = out.get(0);
-            check(vkBindBufferMemory(device, buffer, memory, 0L), "vkBindBufferMemory(readback)");
-            PointerBuffer mappedOut = stack.mallocPointer(1);
-            check(vkMapMemory(device, memory, 0L, size, 0, mappedOut), "vkMapMemory(readback)");
-            return new SwapchainReadback(device, width, height, size, buffer, memory, mappedOut.get(0));
         }
     }
 
@@ -102,17 +114,31 @@ final class SwapchainReadback {
                     .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
                     .image(image)
                     .subresourceRange(r -> r.set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1));
+            // Make the copied bytes visible to the CPU after the frame fence. Unified memory on
+            // Apple Silicon hides a missing barrier; discrete GPUs (e.g. on Linux) do not.
+            VkBufferMemoryBarrier.Buffer toHost = VkBufferMemoryBarrier.calloc(1, stack);
+            toHost.get(0).sType$Default()
+                    .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_HOST_READ_BIT)
+                    .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .buffer(buffer)
+                    .offset(0L)
+                    .size(VK_WHOLE_SIZE);
             vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, null, null, toPresent);
+                    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+                    0, null, toHost, toPresent);
         }
     }
 
     ByteBuffer copyBytes() {
-        ByteBuffer copy = MemoryUtil.memAlloc((int) byteCount);
-        copy.put(MemoryUtil.memByteBuffer(mapped, (int) byteCount)).flip();
+        ByteBuffer copy = MemoryUtil.memAlloc(Math.toIntExact(byteCount));
+        MemoryUtil.memCopy(mapped, MemoryUtil.memAddress(copy), byteCount);
         // The Minecraft main target must remain opaque for the platform compositor.
-        for (int alpha = 3; alpha < byteCount; alpha += 4) {
-            copy.put(alpha, (byte) 0xFF);
+        // BGRA8 read as little-endian int: alpha is the top byte.
+        IntBuffer pixels = copy.duplicate().order(ByteOrder.LITTLE_ENDIAN).asIntBuffer();
+        for (int i = 0, n = pixels.limit(); i < n; i++) {
+            pixels.put(i, pixels.get(i) | 0xFF000000);
         }
         return copy;
     }

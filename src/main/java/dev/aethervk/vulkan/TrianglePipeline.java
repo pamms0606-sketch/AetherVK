@@ -105,27 +105,23 @@ final class TrianglePipeline {
         } catch (IOException e) {
             throw new IllegalStateException("Could not read shader " + resource, e);
         }
-
-        ByteBuffer code = stack.malloc(4, bytes.length);
-        code.put(bytes).flip();
-
-        VkShaderModuleCreateInfo info = VkShaderModuleCreateInfo.calloc(stack)
-                .sType$Default()
-                .pCode(code);
-
-        LongBuffer out = stack.mallocLong(1);
-        check(vkCreateShaderModule(device, info, null, out), "vkCreateShaderModule(" + resource + ")");
-        return out.get(0);
+        return createShaderModule(device, stack, bytes, resource);
     }
 
     private static long createShaderModule(VkDevice device, MemoryStack stack, byte[] bytes, String label) {
-        ByteBuffer code = stack.malloc(bytes.length).put(bytes).flip();
-        VkShaderModuleCreateInfo info = VkShaderModuleCreateInfo.calloc(stack)
-                .sType$Default()
-                .pCode(code);
-        LongBuffer out = stack.mallocLong(1);
-        check(vkCreateShaderModule(device, info, null, out), "vkCreateShaderModule(" + label + ")");
-        return out.get(0);
+        // SPIR-V can be up to 4 MiB; LWJGL's MemoryStack is only 64 KiB, so use the native heap.
+        ByteBuffer code = MemoryUtil.memAlloc(bytes.length);
+        try {
+            code.put(bytes).flip();
+            VkShaderModuleCreateInfo info = VkShaderModuleCreateInfo.calloc(stack)
+                    .sType$Default()
+                    .pCode(code);
+            LongBuffer out = stack.mallocLong(1);
+            check(vkCreateShaderModule(device, info, null, out), "vkCreateShaderModule(" + label + ")");
+            return out.get(0);
+        } finally {
+            MemoryUtil.memFree(code);
+        }
     }
 
     private static void createVertexBuffer(VkDevice device, VkPhysicalDevice physicalDevice, MemoryStack stack) {

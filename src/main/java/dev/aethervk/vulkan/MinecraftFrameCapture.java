@@ -34,6 +34,9 @@ public final class MinecraftFrameCapture {
     private static int processedHeight;
     private static boolean hasProcessedFrame;
     private static long processedPresentCount;
+    private static long lastProcessedUploadNanos;
+    /** Stop compositing when Vulkan has not produced a frame recently (minimized/occluded window). */
+    private static final long PROCESSED_STALE_NANOS = 250_000_000L;
     private static long lastCaptureNanos;
     private static long captureCount;
     private static boolean failed;
@@ -243,6 +246,14 @@ public final class MinecraftFrameCapture {
         ByteBuffer pixels = latestProcessedFrame;
         if (pixels != null) {
             latestProcessedFrame = null;
+            long expectedBytes = (long) width * height * 4L;
+            if (pixels.remaining() != expectedBytes) {
+                // Frame queued before a swapchain resize; drop it quietly and wait for the next one.
+                MemoryUtil.memFree(pixels);
+                pixels = null;
+            }
+        }
+        if (pixels != null) {
             try {
                 ensureProcessedTarget(width, height);
                 int previousTexture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
@@ -266,6 +277,7 @@ public final class MinecraftFrameCapture {
                     GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0, width, height,
                             GL12_BGRA, GL11.GL_UNSIGNED_BYTE, pixels);
                     hasProcessedFrame = true;
+                    lastProcessedUploadNanos = System.nanoTime();
                 } finally {
                     GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, previousUnpackAlignment);
                     GL11.glPixelStorei(GL12.GL_UNPACK_ROW_LENGTH, previousUnpackRowLength);
@@ -281,7 +293,7 @@ public final class MinecraftFrameCapture {
                 MemoryUtil.memFree(pixels);
             }
         }
-        if (!hasProcessedFrame) {
+        if (!hasProcessedFrame || System.nanoTime() - lastProcessedUploadNanos > PROCESSED_STALE_NANOS) {
             return;
         }
 

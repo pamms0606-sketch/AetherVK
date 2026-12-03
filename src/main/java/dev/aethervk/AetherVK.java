@@ -25,6 +25,12 @@ public final class AetherVK {
             Boolean.getBoolean("aethervk.captureMinecraftFrame");
     private static final boolean SHOW_PROCESSED_FRAME =
             Boolean.getBoolean("aethervk.showProcessedMinecraftFrame");
+    /**
+     * Vulkan runs on Minecraft's render thread, so it is opt-in for installed jars:
+     * -Daethervk.enabled=true (the bridge flags also enable it). Dev runs enable it in build.gradle.
+     */
+    private static final boolean VULKAN_ENABLED = Boolean.getBoolean("aethervk.enabled")
+            || CAPTURE_WORLD_PREVIEW || SHOW_PROCESSED_FRAME;
 
     private boolean initialized = false;
     private boolean bridgeStageReported = false;
@@ -35,7 +41,10 @@ public final class AetherVK {
         NeoForge.EVENT_BUS.addListener(this::onRenderFrame);
         NeoForge.EVENT_BUS.addListener(this::onRenderLevelStage);
         NeoForge.EVENT_BUS.addListener(this::onShutdown);
-        LOGGER.info("AetherVK {} loaded. Waiting for the Minecraft window.", "0.1.0");
+        String version = net.neoforged.fml.ModList.get().getModContainerById(MOD_ID)
+                .map(container -> container.getModInfo().getVersion().toString())
+                .orElse("unknown");
+        LOGGER.info("AetherVK {} loaded. Waiting for the Minecraft window.", version);
     }
 
     private void onClientTick(ClientTickEvent.Post event) {
@@ -49,6 +58,10 @@ public final class AetherVK {
 
         initialized = true;
         ShaderPackInspector.inspectIfRequested(LOGGER);
+        if (!VULKAN_ENABLED) {
+            LOGGER.info("[AetherVK] Vulkan is disabled. Launch with -Daethervk.enabled=true to start it.");
+            return;
+        }
         VulkanBootstrap.initialize(LOGGER);
     }
 

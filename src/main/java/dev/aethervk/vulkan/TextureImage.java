@@ -121,8 +121,12 @@ final class TextureImage {
                     .size(size)
                     .usage(VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
                     .sharingMode(VK_SHARING_MODE_EXCLUSIVE);
+            long stagingBuffer = 0L;
+            long stagingMemory = 0L;
+            long pool = 0L;
+            try {
             check(vkCreateBuffer(device, bufferInfo, null, out), "vkCreateBuffer(staging)");
-            long stagingBuffer = out.get(0);
+            stagingBuffer = out.get(0);
 
             VkMemoryRequirements bufReq = VkMemoryRequirements.malloc(stack);
             vkGetBufferMemoryRequirements(device, stagingBuffer, bufReq);
@@ -136,7 +140,7 @@ final class TextureImage {
                     .allocationSize(bufReq.size())
                     .memoryTypeIndex(stagingType);
             check(vkAllocateMemory(device, stagingAlloc, null, out), "vkAllocateMemory(staging)");
-            long stagingMemory = out.get(0);
+            stagingMemory = out.get(0);
             check(vkBindBufferMemory(device, stagingBuffer, stagingMemory, 0L), "vkBindBufferMemory(staging)");
 
             PointerBuffer data = stack.mallocPointer(1);
@@ -181,7 +185,7 @@ final class TextureImage {
                     .flags(VK_COMMAND_POOL_CREATE_TRANSIENT_BIT)
                     .queueFamilyIndex(queueFamily);
             check(vkCreateCommandPool(device, poolInfo, null, out), "vkCreateCommandPool(upload)");
-            long pool = out.get(0);
+            pool = out.get(0);
 
             VkCommandBufferAllocateInfo cbInfo = VkCommandBufferAllocateInfo.calloc(stack)
                     .sType$Default()
@@ -238,10 +242,18 @@ final class TextureImage {
                     .pCommandBuffers(stack.pointers(cb));
             check(vkQueueSubmit(queue, submit, VK_NULL_HANDLE), "vkQueueSubmit(upload)");
             check(vkQueueWaitIdle(queue), "vkQueueWaitIdle(upload)");
-
-            vkDestroyCommandPool(device, pool, null);
-            vkDestroyBuffer(device, stagingBuffer, null);
-            vkFreeMemory(device, stagingMemory, null);
+            } finally {
+                // Temporary upload objects; image/memory are static and released by destroy().
+                if (pool != 0L) {
+                    vkDestroyCommandPool(device, pool, null);
+                }
+                if (stagingBuffer != 0L) {
+                    vkDestroyBuffer(device, stagingBuffer, null);
+                }
+                if (stagingMemory != 0L) {
+                    vkFreeMemory(device, stagingMemory, null);
+                }
+            }
 
             VkImageViewCreateInfo viewInfo = VkImageViewCreateInfo.calloc(stack)
                     .sType$Default()

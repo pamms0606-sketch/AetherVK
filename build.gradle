@@ -36,15 +36,28 @@ if (osName.contains('mac')) {
     throw new GradleException("Unsupported build platform for AetherVK bootstrap: ${osName}/${osArch}")
 }
 
+// Minecraft ships LWJGL core but not the Vulkan module, so the built jar must carry it.
+// Without this, installing the jar outside `gradle runClient` crashes with NoClassDefFoundError.
+jarJar.enable()
+
 dependencies {
     implementation "net.neoforged:neoforge:${neo_version}"
     implementation "org.lwjgl:lwjgl-vulkan:${lwjglVersion}"
     runtimeOnly "org.lwjgl:lwjgl-vulkan:${lwjglVersion}:${lwjglClassifier}"
+
+    // Only the classes: JarJar keys entries by group:artifact, so a second "lwjgl-vulkan" natives
+    // entry would be dropped. The Vulkan loader comes from VULKAN_SDK (KosmicKrisp) or the system
+    // (Linux: libvulkan.so.1). If none is found, VK.create() fails inside the bootstrap's try and
+    // Minecraft keeps rendering with OpenGL.
+    jarJar("org.lwjgl:lwjgl-vulkan:${lwjglVersion}")
 }
 
 runs {
     configureEach {
         systemProperty 'forge.logging.console.level', 'info'
+        // Installed jars keep Vulkan off unless -Daethervk.enabled=true; dev runs turn it on.
+        systemProperty 'aethervk.enabled',
+                System.getProperty('aethervk.enabled', 'true')
         systemProperty 'aethervk.captureMinecraftFrame',
                 System.getProperty('aethervk.captureMinecraftFrame', 'false')
         systemProperty 'aethervk.showProcessedMinecraftFrame',

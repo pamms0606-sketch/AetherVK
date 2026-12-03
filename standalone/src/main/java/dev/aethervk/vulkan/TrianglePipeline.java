@@ -104,16 +104,19 @@ final class TrianglePipeline {
             throw new IllegalStateException("Could not read shader " + resource, e);
         }
 
-        ByteBuffer code = stack.malloc(4, bytes.length);
-        code.put(bytes).flip();
-
-        VkShaderModuleCreateInfo info = VkShaderModuleCreateInfo.calloc(stack)
-                .sType$Default()
-                .pCode(code);
-
-        LongBuffer out = stack.mallocLong(1);
-        check(vkCreateShaderModule(device, info, null, out), "vkCreateShaderModule(" + resource + ")");
-        return out.get(0);
+        // Native heap, not the 64 KiB MemoryStack: SPIR-V binaries can be larger than the stack.
+        ByteBuffer code = MemoryUtil.memAlloc(bytes.length);
+        try {
+            code.put(bytes).flip();
+            VkShaderModuleCreateInfo info = VkShaderModuleCreateInfo.calloc(stack)
+                    .sType$Default()
+                    .pCode(code);
+            LongBuffer out = stack.mallocLong(1);
+            check(vkCreateShaderModule(device, info, null, out), "vkCreateShaderModule(" + resource + ")");
+            return out.get(0);
+        } finally {
+            MemoryUtil.memFree(code);
+        }
     }
 
     private static void createVertexBuffer(VkDevice device, VkPhysicalDevice physicalDevice, MemoryStack stack) {

@@ -1,16 +1,20 @@
 package dev.aethervk.vulkan;
 
+import org.lwjgl.PointerBuffer;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL32;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
+import org.lwjgl.vulkan.*;
 import org.slf4j.Logger;
 
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
+import java.nio.LongBuffer;
 
 import static org.lwjgl.system.libffi.LibFFI.*;
+import static org.lwjgl.vulkan.VK10.*;
 
 /**
  * Opt-in (-Daethervk.gpuInterop=true) GPU sharing between Minecraft's OpenGL and Vulkan through an
@@ -150,6 +154,142 @@ public final class IOSurfaceInterop {
             }
         } finally {
             GL32.glDeleteSync(sync);
+        }
+    }
+
+    /**
+     * Creates a VkImage whose storage is the IOSurface (VK_EXT_metal_objects, MoltenVK) and binds memory.
+     * Returns {image, memory}. The device must have VK_EXT_metal_objects enabled.
+     */
+    static long[] createImportedImage(VkDevice device, VkPhysicalDevice physical, long surface,
+                                      int width, int height, int format, int usage) {
+        long image = 0L;
+        long memory = 0L;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkImportMetalIOSurfaceInfoEXT importInfo = VkImportMetalIOSurfaceInfoEXT.calloc(stack)
+                    .sType$Default()
+                    .ioSurface(surface);
+            VkImageCreateInfo info = VkImageCreateInfo.calloc(stack)
+                    .sType$Default()
+                    .pNext(importInfo.address())
+                    .imageType(VK_IMAGE_TYPE_2D)
+                    .format(format)
+                    .mipLevels(1)
+                    .arrayLayers(1)
+                    .samples(VK_SAMPLE_COUNT_1_BIT)
+                    .tiling(VK_IMAGE_TILING_OPTIMAL)
+                    .usage(usage)
+                    .sharingMode(VK_SHARING_MODE_EXCLUSIVE)
+                    .initialLayout(VK_IMAGE_LAYOUT_UNDEFINED);
+            info.extent().set(width, height, 1);
+            LongBuffer out = stack.mallocLong(1);
+            check(vkCreateImage(device, info, null, out), "vkCreateImage(IOSurface import)");
+            image = out.get(0);
+
+            VkMemoryRequirements requirements = VkMemoryRequirements.malloc(stack);
+            vkGetImageMemoryRequirements(device, image, requirements);
+            VkPhysicalDeviceMemoryProperties properties = VkPhysicalDeviceMemoryProperties.malloc(stack);
+            vkGetPhysicalDeviceMemoryProperties(physical, properties);
+            int type = -1;
+            for (int i = 0; i < properties.memoryTypeCount() && type < 0; i++) {
+                if ((requirements.memoryTypeBits() & (1 << i)) != 0) {
+                    type = i;
+                }
+            }
+            if (type < 0) {
+                throw new IllegalStateException("No memory type for the IOSurface-backed image.");
+            }
+            VkMemoryAllocateInfo allocation = VkMemoryAllocateInfo.calloc(stack)
+                    .sType$Default().allocationSize(requirements.size()).memoryTypeIndex(type);
+            check(vkAllocateMemory(device, allocation, null, out), "vkAllocateMemory(IOSurface import)");
+            memory = out.get(0);
+            check(vkBindImageMemory(device, image, memory, 0L), "vkBindImageMemory(IOSurface import)");
+            return new long[] {image, memory};
+        } catch (RuntimeException error) {
+            if (image != 0L) vkDestroyImage(device, image, null);
+            if (memory != 0L) vkFreeMemory(device, memory, null);
+            throw error;
+        }
+    }
+
+    /**
+     * Step 3 self-test: Vulkan clears an IOSurface-backed VkImage, waits on a fence, then the CPU checks
+     * the colour in the IOSurface. Proves Vulkan writes reach the shared surface.
+     */
+    static boolean selfTestVulkan(VkDevice device, VkPhysicalDevice physical, VkQueue queue,
+                                  int queueFamily, Logger logger) {
+        int width = 64;
+        int height = 64;
+        long surface = 0L;
+        long[] imported = null;
+        long pool = 0L;
+        long fence = 0L;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            surface = createSurface(width, height);
+            imported = createImportedImage(device, physical, surface, width, height, VK_FORMAT_B8G8R8A8_UNORM,
+                    VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+            LongBuffer out = stack.mallocLong(1);
+            check(vkCreateCommandPool(device, VkCommandPoolCreateInfo.calloc(stack).sType$Default()
+                    .flags(VK_COMMAND_POOL_CREATE_TRANSIENT_BIT).queueFamilyIndex(queueFamily), null, out),
+                    "vkCreateCommandPool(interop test)");
+            pool = out.get(0);
+            PointerBuffer cbOut = stack.mallocPointer(1);
+            check(vkAllocateCommandBuffers(device, VkCommandBufferAllocateInfo.calloc(stack).sType$Default()
+                    .commandPool(pool).level(VK_COMMAND_BUFFER_LEVEL_PRIMARY).commandBufferCount(1), cbOut),
+                    "vkAllocateCommandBuffers(interop test)");
+            VkCommandBuffer cb = new VkCommandBuffer(cbOut.get(0), device);
+            check(vkBeginCommandBuffer(cb, VkCommandBufferBeginInfo.calloc(stack).sType$Default()
+                    .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)), "vkBeginCommandBuffer(interop test)");
+            VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
+            barrier.get(0).sType$Default()
+                    .srcAccessMask(0).dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                    .oldLayout(VK_IMAGE_LAYOUT_UNDEFINED).newLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                    .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .image(imported[0])
+                    .subresourceRange(r -> r.set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1));
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    0, null, null, barrier);
+            VkClearColorValue color = VkClearColorValue.calloc(stack);
+            color.float32(0, 0.8f).float32(1, 0.4f).float32(2, 0.2f).float32(3, 1.0f);
+            VkImageSubresourceRange range = VkImageSubresourceRange.calloc(stack)
+                    .set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+            vkCmdClearColorImage(cb, imported[0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, color, range);
+            barrier.get(0)
+                    .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT).dstAccessMask(VK_ACCESS_HOST_READ_BIT)
+                    .oldLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL).newLayout(VK_IMAGE_LAYOUT_GENERAL);
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                    0, null, null, barrier);
+            check(vkEndCommandBuffer(cb), "vkEndCommandBuffer(interop test)");
+            check(vkCreateFence(device, VkFenceCreateInfo.calloc(stack).sType$Default(), null, out),
+                    "vkCreateFence(interop test)");
+            fence = out.get(0);
+            check(vkQueueSubmit(queue, VkSubmitInfo.calloc(stack).sType$Default()
+                    .pCommandBuffers(stack.pointers(cb)), fence), "vkQueueSubmit(interop test)");
+            check(vkWaitForFences(device, stack.longs(fence), true, 1_000_000_000L), "vkWaitForFences(interop test)");
+
+            int pixel = readPixel(surface, width / 2, height / 2);
+            int r = (pixel >> 16) & 0xFF, g = (pixel >> 8) & 0xFF, b = pixel & 0xFF, a = (pixel >>> 24);
+            boolean ok = Math.abs(r - 204) <= 2 && Math.abs(g - 102) <= 2 && Math.abs(b - 51) <= 2 && a == 255;
+            logger.info("[AetherVK] GPU interop step 3 (Vulkan -> IOSurface): read RGBA {},{},{},{} (expected 204,102,51,255): {}.",
+                    r, g, b, a, ok ? "OK" : "MISMATCH");
+            return ok;
+        } catch (RuntimeException error) {
+            logger.error("[AetherVK] GPU interop step 3 (Vulkan -> IOSurface) failed.", error);
+            return false;
+        } finally {
+            if (fence != 0L) vkDestroyFence(device, fence, null);
+            if (pool != 0L) vkDestroyCommandPool(device, pool, null);
+            if (imported != null) {
+                vkDestroyImage(device, imported[0], null);
+                vkFreeMemory(device, imported[1], null);
+            }
+            release(surface);
+        }
+    }
+
+    private static void check(int result, String operation) {
+        if (result != VK_SUCCESS) {
+            throw new IllegalStateException(operation + " failed with VkResult=" + result);
         }
     }
 

@@ -91,6 +91,8 @@ public final class VulkanBootstrap {
     private static volatile long renderPass;
     private static volatile long[] framebuffers = new long[0];
     private static volatile long testWindow;
+    /** True when VK_EXT_metal_objects is enabled on the device (opt-in GPU interop, MoltenVK). */
+    private static volatile boolean metalObjectsEnabled;
 
     private VulkanBootstrap() {}
 
@@ -201,6 +203,10 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
                 logger.info("[AetherVK] Vulkan instance created.");
 
                 createLogicalDevice(logger, stack);
+                if (metalObjectsEnabled) {
+                    IOSurfaceInterop.selfTestVulkan(logicalDevice, physicalDevice, graphicsQueue,
+                            graphicsQueueFamily, logger);
+                }
                 createSwapchain(logger, stack);
                 configureProcessedOutput(logger);
                 createImageViews(logger, stack);
@@ -356,6 +362,17 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
         if (deviceExtensions.contains("VK_KHR_portability_subset")) {
             enabledNames.add("VK_KHR_portability_subset");
             logger.info("[AetherVK] Enabled VK_KHR_portability_subset.");
+        }
+        metalObjectsEnabled = false;
+        if (IOSurfaceInterop.ENABLED) {
+            if (deviceExtensions.contains("VK_EXT_metal_objects")) {
+                enabledNames.add("VK_EXT_metal_objects");
+                metalObjectsEnabled = true;
+                logger.info("[AetherVK] Enabled VK_EXT_metal_objects for GPU interop.");
+            } else {
+                logger.warn("[AetherVK] GPU interop requested, but this driver lacks VK_EXT_metal_objects "
+                        + "(MoltenVK has it; KosmicKrisp does not). Using the CPU bridge.");
+            }
         }
 
         VkDeviceQueueCreateInfo.Buffer queueInfos = VkDeviceQueueCreateInfo.calloc(1, stack);

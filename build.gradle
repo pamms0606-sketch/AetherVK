@@ -69,7 +69,7 @@ runs {
         systemProperty 'aethervk.bridgeResolution',
                 System.getProperty('aethervk.bridgeResolution', '')
         systemProperty 'aethervk.gpuInterop',
-                System.getProperty('aethervk.gpuInterop', 'false')
+                System.getProperty('aethervk.gpuInterop', 'true')
         systemProperty 'aethervk.windowTest',
                 System.getProperty('aethervk.windowTest', 'false')
         systemProperty 'aethervk.testExitAfterSeconds',

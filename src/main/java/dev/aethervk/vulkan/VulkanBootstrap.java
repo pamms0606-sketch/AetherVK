@@ -384,7 +384,7 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
             logger.info("[AetherVK] Enabled VK_KHR_portability_subset.");
         }
         metalObjectsEnabled = false;
-        if (IOSurfaceInterop.ENABLED) {
+        if (IOSurfaceInterop.usable()) {
             if (deviceExtensions.contains("VK_EXT_metal_objects")) {
                 enabledNames.add("VK_EXT_metal_objects");
                 metalObjectsEnabled = true;

@@ -24,7 +24,13 @@ import static org.lwjgl.vulkan.VK10.*;
  * Synchronization uses glFenceSync + glClientWaitSync (never glFinish).
  */
 public final class IOSurfaceInterop {
-    public static final boolean ENABLED = Boolean.getBoolean("aethervk.gpuInterop");
+    /**
+     * On by default for the processed bridge on macOS; -Daethervk.gpuInterop=false forces the CPU bridge.
+     * Drivers without VK_EXT_metal_objects (KosmicKrisp) or a failed self-test fall back automatically.
+     */
+    public static final boolean ENABLED = Boolean.getBoolean("aethervk.showProcessedMinecraftFrame")
+            && System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("mac")
+            && !"false".equalsIgnoreCase(System.getProperty("aethervk.gpuInterop", "true").trim());
 
     static final int GL_TEXTURE_RECTANGLE = 0x84F5;
     static final int GL_TEXTURE_BINDING_RECTANGLE = 0x84F6;
@@ -34,7 +40,13 @@ public final class IOSurfaceInterop {
     private static final int K_CF_NUMBER_SINT32 = 3;
     private static final int K_IOSURFACE_LOCK_READ_ONLY = 1;
 
+    private static volatile boolean glSelfTestPassed;
     private static boolean loaded;
+
+    /** Enabled and the OpenGL -> IOSurface self-test passed (checked before Vulkan starts). */
+    static boolean usable() {
+        return ENABLED && glSelfTestPassed;
+    }
     private static long ioSurfaceCreate, ioSurfaceLock, ioSurfaceUnlock, ioSurfaceGetBaseAddress,
             ioSurfaceGetBytesPerRow;
     private static long keyWidth, keyHeight, keyBytesPerElement, keyPixelFormat;
@@ -347,6 +359,10 @@ public final class IOSurfaceInterop {
                 boolean ok = Math.abs(r - 51) <= 2 && Math.abs(g - 102) <= 2 && Math.abs(b - 204) <= 2 && a == 255;
                 logger.info("[AetherVK] GPU interop step 2 (GL -> IOSurface): read RGBA {},{},{},{} (expected 51,102,204,255): {}.",
                         r, g, b, a, ok ? "OK" : "MISMATCH");
+                glSelfTestPassed = ok;
+                if (!ok) {
+                    logger.warn("[AetherVK] GPU interop disabled: OpenGL self-test failed. Using the CPU bridge.");
+                }
                 return ok;
             } finally {
                 GL11.glClearColor(previousClear.get(0), previousClear.get(1), previousClear.get(2), previousClear.get(3));
@@ -365,7 +381,7 @@ public final class IOSurfaceInterop {
                 release(surface);
             }
         } catch (RuntimeException error) {
-            logger.error("[AetherVK] GPU interop step 2 (GL -> IOSurface) failed.", error);
+            logger.error("[AetherVK] GPU interop step 2 (GL -> IOSurface) failed; using the CPU bridge.", error);
             return false;
         }
     }

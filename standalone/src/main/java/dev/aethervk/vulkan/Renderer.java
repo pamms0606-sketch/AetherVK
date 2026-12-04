@@ -16,13 +16,6 @@ final class Renderer {
     /** Must match GRID x GRID in grid.vert. */
     static final int GRID_INSTANCES = 16 * 16;
 
-    /** P3 step 1: fixed camera above one side of the grid, looking at its centre. */
-    private static org.joml.Matrix4f cameraViewProjection() {
-        return new org.joml.Matrix4f()
-                .scale(1.0f, -1.0f, 1.0f)
-                .perspective((float) Math.toRadians(70.0), TrianglePipeline.aspect(), 0.1f, 200.0f, true)
-                .lookAt(0.0f, 12.0f, 34.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
-    }
     private final VulkanContext context;
     private final Swapchain swapchainState;
     private final Consumer<Logger> swapchainRecreator;
@@ -148,7 +141,7 @@ final class Renderer {
 
             vkCmdBeginRenderPass(cb, renderBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
             if (VulkanBootstrap.CAMERA_MODE) {
-                TrianglePipeline.recordInstanced(cb, frame, cameraViewProjection(), GRID_INSTANCES);
+                TrianglePipeline.recordInstanced(cb, frame, FreeCamera.viewProjection(TrianglePipeline.aspect()), GRID_INSTANCES);
             } else {
                 TrianglePipeline.record(cb, (float) ((System.nanoTime() % 6_000_000_000L) / 6_000_000_000.0 * 2.0 * Math.PI), frame);
             }

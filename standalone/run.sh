@@ -1,5 +1,5 @@
 #!/bin/bash
-# Uso: bash run.sh --driver kosmickrisp|moltenvk|lwjgl [--sync] [--max-frames N] [--resize-test] [--camera]
+# Uso: bash run.sh --driver kosmickrisp|moltenvk|lwjgl [--sync] [--max-frames N] [--resize-test] [--camera [--autopilot]]
 # Compila los shaders, abre el cubo con el driver elegido y guarda el log en logs/.
 cd "$(dirname "$0")"
 SDK="${AETHERVK_SDK:-/Users/montachana/VulkanSDK/1.4.363.1/macOS}"
@@ -8,12 +8,14 @@ SYNC=0
 MAX_FRAMES=""
 RESIZE_TEST=0
 CAMERA=0
+AUTOPILOT=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --driver) MODE="$2"; shift 2 ;;
         --sync) SYNC=1; shift ;;
         --resize-test) RESIZE_TEST=1; shift ;;
         --camera) CAMERA=1; shift ;;
+        --autopilot) AUTOPILOT=1; shift ;;
         --max-frames)
             if [ $# -lt 2 ]; then echo "Falta N después de --max-frames"; exit 2; fi
             MAX_FRAMES="$2"; shift 2 ;;
@@ -31,7 +33,7 @@ case "$MODE" in
     lwjgl)
         unset VULKAN_SDK VK_DRIVER_FILES VK_ICD_FILENAMES ;;
     *)
-        echo "Uso: bash run.sh --driver kosmickrisp|moltenvk|lwjgl [--sync] [--max-frames N] [--resize-test] [--camera]"; exit 2 ;;
+        echo "Uso: bash run.sh --driver kosmickrisp|moltenvk|lwjgl [--sync] [--max-frames N] [--resize-test] [--camera [--autopilot]]"; exit 2 ;;
 esac
 
 if [ -n "$MAX_FRAMES" ]; then
@@ -48,6 +50,11 @@ if [ "$CAMERA" = 1 ]; then
     export AETHERVK_CAMERA=1
 else
     unset AETHERVK_CAMERA
+fi
+if [ "$AUTOPILOT" = 1 ]; then
+    export AETHERVK_CAMERA_AUTOPILOT=1
+else
+    unset AETHERVK_CAMERA_AUTOPILOT
 fi
 
 if [ "$RESIZE_TEST" = 1 ]; then
@@ -78,7 +85,7 @@ REPO="$(git rev-parse --show-toplevel 2>/dev/null)"
 {
     echo "== AetherVK standalone =="
     echo "fecha: $(date)"
-    echo "driver pedido: $MODE  sync: $SYNC  camara: $CAMERA"
+    echo "driver pedido: $MODE  sync: $SYNC  camara: $CAMERA  autopiloto: $AUTOPILOT"
     echo "max frames: ${AETHERVK_MAX_FRAMES:-sin limite}"
     echo "macOS: $(sw_vers -productVersion 2>/dev/null)"
     echo "git HEAD: $(git -C "$REPO" rev-parse HEAD 2>/dev/null)"

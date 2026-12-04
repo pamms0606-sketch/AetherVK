@@ -1,5 +1,6 @@
 package dev.aethervk.standalone;
 
+import dev.aethervk.vulkan.FreeCamera;
 import dev.aethervk.vulkan.VulkanBootstrap;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.glfw.GLFWErrorCallback;
@@ -30,6 +31,7 @@ public final class Main {
             long lastFrameNanos = 0L;
             while (VulkanBootstrap.isRunning() && (maxFrames == 0 || drawnFrames < maxFrames)) {
                 GLFW.glfwPollEvents();
+                FreeCamera.tick(logger);
                 if (VulkanBootstrap.drawFrame(logger)) {
                     drawnFrames++;
                     long now = System.nanoTime();

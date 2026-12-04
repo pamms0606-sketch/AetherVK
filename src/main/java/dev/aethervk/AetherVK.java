@@ -40,6 +40,7 @@ public final class AetherVK {
     private boolean initialized = false;
     private boolean bridgeStageReported = false;
     private long lastDrawNanos = 0L;
+    private long lastMinecraftFrameNanos = 0L;
 
     public AetherVK(IEventBus modEventBus) {
         NeoForge.EVENT_BUS.addListener(this::onClientTick);
@@ -168,6 +169,12 @@ public final class AetherVK {
         }
 
         long now = System.nanoTime();
+        // Report visible hitches in the world (100 ms or more between Minecraft frames).
+        if (firstWorldFrameNanos != 0L && lastMinecraftFrameNanos != 0L
+                && now - lastMinecraftFrameNanos >= 100_000_000L) {
+            LOGGER.info("[AetherVK] Minecraft frame stall: {} ms.", (now - lastMinecraftFrameNanos) / 1_000_000L);
+        }
+        lastMinecraftFrameNanos = now;
         // With processed output, Vulkan must keep pace with Minecraft (FIFO present still caps it at vsync).
         if (!SHOW_PROCESSED_FRAME && now - lastDrawNanos < MIN_FRAME_NANOS) {
             return;

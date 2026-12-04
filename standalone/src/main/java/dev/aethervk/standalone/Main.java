@@ -27,10 +27,18 @@ public final class Main {
         try {
             VulkanBootstrap.initialize(logger);
             long drawnFrames = 0;
+            long lastFrameNanos = 0L;
             while (VulkanBootstrap.isRunning() && (maxFrames == 0 || drawnFrames < maxFrames)) {
                 GLFW.glfwPollEvents();
                 if (VulkanBootstrap.drawFrame(logger)) {
                     drawnFrames++;
+                    long now = System.nanoTime();
+                    // Report visible hitches (e.g. around a resize): a gap of 100 ms or more between frames.
+                    if (lastFrameNanos != 0L && now - lastFrameNanos >= 100_000_000L) {
+                        logger.info("[AetherVK] Frame stall: {} ms before frame {}.",
+                                (now - lastFrameNanos) / 1_000_000L, drawnFrames);
+                    }
+                    lastFrameNanos = now;
                     if (resizeTest && drawnFrames == 120) {
                         logger.info("[AetherVK] Resize test: requesting 800x600 and an alternate supported surface format.");
                         VulkanBootstrap.resizeWindowForTest(800, 600);

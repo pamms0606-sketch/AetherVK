@@ -1388,22 +1388,28 @@ dependency.get(0)
         }
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            IntBuffer fbw = stack.ints(0);
-            IntBuffer fbh = stack.ints(0);
-            GLFW.glfwGetFramebufferSize(testWindow, fbw, fbh);
-            if (fbw.get(0) <= 0 || fbh.get(0) <= 0) {
-                return;
-            }
-            if (lastFbW == 0) {
-                lastFbW = fbw.get(0);
-                lastFbH = fbh.get(0);
-            }
-            if (needRecreate || fbw.get(0) != lastFbW || fbh.get(0) != lastFbH) {
-                lastFbW = fbw.get(0);
-                lastFbH = fbh.get(0);
-                needRecreate = false;
-                recreateSwapchain(logger);
-                return;
+            // Bridge mode renders offscreen and never presents to the (hidden) test window, so its size,
+            // Retina scale or minimized state do not matter: recreating the swapchain there would only
+            // tear down and rebuild the bridge for nothing.
+            boolean offscreenBridge = offscreen != null && isProcessedOutputAvailable();
+            if (!offscreenBridge) {
+                IntBuffer fbw = stack.ints(0);
+                IntBuffer fbh = stack.ints(0);
+                GLFW.glfwGetFramebufferSize(testWindow, fbw, fbh);
+                if (fbw.get(0) <= 0 || fbh.get(0) <= 0) {
+                    return;
+                }
+                if (lastFbW == 0) {
+                    lastFbW = fbw.get(0);
+                    lastFbH = fbh.get(0);
+                }
+                if (needRecreate || fbw.get(0) != lastFbW || fbh.get(0) != lastFbH) {
+                    lastFbW = fbw.get(0);
+                    lastFbH = fbh.get(0);
+                    needRecreate = false;
+                    recreateSwapchain(logger);
+                    return;
+                }
             }
 
             int frame = currentFrame;

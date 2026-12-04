@@ -87,6 +87,8 @@ final class TrianglePipeline {
     private static float aspect = 1f;
     /** Vertex shader resource; the standalone camera mode switches it to its instanced grid shader. */
     private static String vertexResource = "/assets/aethervk/shaders/triangle.vert.spv";
+    /** Optional int for the vertex shader's constant_id 0 (the standalone grid size); null = none. */
+    private static Integer vertexConstant = null;
     private static int extentW = 1;
     private static int extentH = 1;
     private TrianglePipeline() {}
@@ -363,6 +365,13 @@ final class TrianglePipeline {
             VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(2, stack);
             stages.get(0).sType$Default()
                     .stage(VK_SHADER_STAGE_VERTEX_BIT).module(vert).pName(stack.UTF8("main"));
+            if (vertexConstant != null) {
+                VkSpecializationMapEntry.Buffer entries = VkSpecializationMapEntry.calloc(1, stack);
+                entries.get(0).constantID(0).offset(0).size(Integer.BYTES);
+                stages.get(0).pSpecializationInfo(VkSpecializationInfo.calloc(stack)
+                        .pMapEntries(entries)
+                        .pData(stack.malloc(Integer.BYTES).putInt(0, vertexConstant)));
+            }
             stages.get(1).sType$Default()
                     .stage(VK_SHADER_STAGE_FRAGMENT_BIT).module(frag).pName(stack.UTF8("main"));
 
@@ -564,6 +573,10 @@ final class TrianglePipeline {
     /** Call before create(). The mod keeps the default triangle.vert. */
     static void setVertexResource(String resource) {
         vertexResource = resource;
+    }
+
+    static void setVertexConstant(int value) {
+        vertexConstant = value;
     }
 
     static float aspect() {

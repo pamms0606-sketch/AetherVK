@@ -14,7 +14,6 @@ import static org.lwjgl.vulkan.VK10.*;
 final class Renderer {
     private static final int MAX_FRAMES_IN_FLIGHT = TrianglePipeline.FRAMES;
     /** Must match GRID x GRID in grid.vert. */
-    static final int GRID_INSTANCES = 16 * 16;
 
     private final VulkanContext context;
     private final Swapchain swapchainState;
@@ -141,7 +140,7 @@ final class Renderer {
 
             vkCmdBeginRenderPass(cb, renderBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
             if (VulkanBootstrap.CAMERA_MODE) {
-                TrianglePipeline.recordInstanced(cb, frame, FreeCamera.viewProjection(TrianglePipeline.aspect()), GRID_INSTANCES);
+                TrianglePipeline.recordInstanced(cb, frame, FreeCamera.viewProjection(TrianglePipeline.aspect()), VulkanBootstrap.gridInstances());
             } else {
                 TrianglePipeline.record(cb, (float) ((System.nanoTime() % 6_000_000_000L) / 6_000_000_000.0 * 2.0 * Math.PI), frame);
             }

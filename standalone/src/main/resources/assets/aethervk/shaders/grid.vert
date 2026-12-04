@@ -1,5 +1,6 @@
 #version 450
 // P3 camera mode: one instanced draw places the cube on a GRID x GRID floor.
+// GRID is a specialization constant (run.sh --grid N); 16 when none is given.
 // The uniform holds projection * view (no per-cube model matrix needed).
 layout(set = 0, binding = 0) uniform Camera { mat4 viewProj; } ubo;
 layout(location = 0) in vec3 inPosition;
@@ -8,7 +9,7 @@ layout(location = 2) in vec2 inUV;
 layout(location = 0) out vec3 fragColor;
 layout(location = 1) out vec2 fragUV;
 
-const int GRID = 16;
+layout(constant_id = 0) const int GRID = 16;
 const float SPACING = 3.0;
 const float CORNER_HEIGHT = 4.0;
 

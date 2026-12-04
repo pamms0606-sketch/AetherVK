@@ -85,6 +85,8 @@ final class TrianglePipeline {
     private static long vertexMemory = 0L;
 
     private static float aspect = 1f;
+    /** Vertex shader resource; the standalone camera mode switches it to its instanced grid shader. */
+    private static String vertexResource = "/assets/aethervk/shaders/triangle.vert.spv";
     private static int extentW = 1;
     private static int extentH = 1;
     private TrianglePipeline() {}
@@ -342,7 +344,7 @@ final class TrianglePipeline {
             logger.info("[AetherVK] {} uniform buffers and descriptor sets created (one per frame in flight).", FRAMES);
             logger.info("[AetherVK] Vertex buffer created ({} vertices).", VERTICES.length / FLOATS_PER_VERTEX);
 
-            long vert = createShaderModule(device, stack, "/assets/aethervk/shaders/triangle.vert.spv");
+            long vert = createShaderModule(device, stack, vertexResource);
             FragmentShaders.Loaded loadedFragment = FragmentShaders.load(logger);
             byte[] fragmentCode = loadedFragment.code();
             long frag;
@@ -556,6 +558,41 @@ final class TrianglePipeline {
         if (vertexMemory != 0L) {
             org.lwjgl.vulkan.VK10.vkFreeMemory(device, vertexMemory, null);
             vertexMemory = 0L;
+        }
+    }
+
+    /** Call before create(). The mod keeps the default triangle.vert. */
+    static void setVertexResource(String resource) {
+        vertexResource = resource;
+    }
+
+    static float aspect() {
+        return aspect;
+    }
+
+    /**
+     * Standalone camera mode: draws {@code instances} copies of the cube in one call. The vertex shader
+     * places each instance (gl_InstanceIndex); {@code viewProj} goes into the frame's uniform buffer.
+     */
+    static void recordInstanced(VkCommandBuffer commandBuffer, int frame, org.joml.Matrix4f viewProj, int instances) {
+        if (pipeline == 0L || vertexBuffer == 0L || frame < 0 || frame >= FRAMES || instances <= 0) {
+            return;
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            VkViewport.Buffer vp = VkViewport.calloc(1, stack);
+            vp.get(0).x(0f).y(0f).width((float) extentW).height((float) extentH).minDepth(0f).maxDepth(1f);
+            vkCmdSetViewport(commandBuffer, 0, vp);
+            VkRect2D.Buffer sc = VkRect2D.calloc(1, stack);
+            sc.get(0).offset().set(0, 0);
+            sc.get(0).extent().set(extentW, extentH);
+            vkCmdSetScissor(commandBuffer, 0, sc);
+            vkCmdBindVertexBuffers(commandBuffer, 0, stack.longs(vertexBuffer), stack.longs(0L));
+            ByteBuffer uniformData = MemoryUtil.memByteBuffer(uniformMappeds[frame], 64).order(ByteOrder.nativeOrder());
+            viewProj.get(uniformData);
+            vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, stack.longs(descriptorSets[frame]), null);
+            vkCmdBindIndexBuffer(commandBuffer, indexBuffer, 0L, VK_INDEX_TYPE_UINT16);
+            vkCmdDrawIndexed(commandBuffer, INDEX_COUNT, instances, 0, 0, 0);
         }
     }
 

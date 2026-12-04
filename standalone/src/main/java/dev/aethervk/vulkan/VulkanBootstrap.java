@@ -64,12 +64,18 @@ public final class VulkanBootstrap {
     private static final Swapchain swapchainState = new Swapchain();
     private static final Renderer renderer = new Renderer(context, swapchainState, VulkanBootstrap::recreateSwapchain);
     private static final int MAX_FRAMES_IN_FLIGHT = TrianglePipeline.FRAMES;
+    /** P3: free camera over a grid of cubes (run.sh --camera). Off: the original rotating cube. */
+    static final boolean CAMERA_MODE = "1".equals(System.getenv("AETHERVK_CAMERA"));
 
     private VulkanBootstrap() {}
 
     public static void initialize(Logger logger) {
         if (!STARTED.compareAndSet(false, true)) {
             return;
+        }
+        if (CAMERA_MODE) {
+            TrianglePipeline.setVertexResource("/assets/aethervk/shaders/grid.vert.spv");
+            logger.info("[AetherVK] Camera mode: {} cubes on a {}x{} grid.", Renderer.GRID_INSTANCES, 16, 16);
         }
 
         try {

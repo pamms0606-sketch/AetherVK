@@ -1,5 +1,5 @@
 #!/bin/bash
-# Uso: bash run.sh --driver kosmickrisp|moltenvk|lwjgl [--sync] [--max-frames N] [--resize-test]
+# Uso: bash run.sh --driver kosmickrisp|moltenvk|lwjgl [--sync] [--max-frames N] [--resize-test] [--camera]
 # Compila los shaders, abre el cubo con el driver elegido y guarda el log en logs/.
 cd "$(dirname "$0")"
 SDK="${AETHERVK_SDK:-/Users/montachana/VulkanSDK/1.4.363.1/macOS}"
@@ -7,11 +7,13 @@ MODE=""
 SYNC=0
 MAX_FRAMES=""
 RESIZE_TEST=0
+CAMERA=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --driver) MODE="$2"; shift 2 ;;
         --sync) SYNC=1; shift ;;
         --resize-test) RESIZE_TEST=1; shift ;;
+        --camera) CAMERA=1; shift ;;
         --max-frames)
             if [ $# -lt 2 ]; then echo "Falta N después de --max-frames"; exit 2; fi
             MAX_FRAMES="$2"; shift 2 ;;
@@ -29,7 +31,7 @@ case "$MODE" in
     lwjgl)
         unset VULKAN_SDK VK_DRIVER_FILES VK_ICD_FILENAMES ;;
     *)
-        echo "Uso: bash run.sh --driver kosmickrisp|moltenvk|lwjgl [--sync] [--max-frames N] [--resize-test]"; exit 2 ;;
+        echo "Uso: bash run.sh --driver kosmickrisp|moltenvk|lwjgl [--sync] [--max-frames N] [--resize-test] [--camera]"; exit 2 ;;
 esac
 
 if [ -n "$MAX_FRAMES" ]; then
@@ -40,6 +42,12 @@ if [ -n "$MAX_FRAMES" ]; then
     export AETHERVK_MAX_FRAMES="$MAX_FRAMES"
 else
     unset AETHERVK_MAX_FRAMES
+fi
+
+if [ "$CAMERA" = 1 ]; then
+    export AETHERVK_CAMERA=1
+else
+    unset AETHERVK_CAMERA
 fi
 
 if [ "$RESIZE_TEST" = 1 ]; then
@@ -56,8 +64,8 @@ fi
 
 SH=src/main/resources/assets/aethervk/shaders
 echo "Compilando shaders..."
-for s in vert frag; do
-    if ! glslc $SH/triangle.$s -o $SH/triangle.$s.spv; then
+for s in triangle.vert triangle.frag grid.vert; do
+    if ! glslc $SH/$s -o $SH/$s.spv; then
         echo "FALLO EL SHADER ($s); revisa el mensaje de error anterior."
         exit 1
     fi
@@ -65,12 +73,12 @@ done
 
 mkdir -p logs
 STAMP="$(date +%Y%m%d-%H%M%S)"
-LOG="logs/$STAMP-$MODE$([ "$SYNC" = 1 ] && echo -sync).txt"
+LOG="logs/$STAMP-$MODE$([ "$SYNC" = 1 ] && echo -sync)$([ "$CAMERA" = 1 ] && echo -camera).txt"
 REPO="$(git rev-parse --show-toplevel 2>/dev/null)"
 {
     echo "== AetherVK standalone =="
     echo "fecha: $(date)"
-    echo "driver pedido: $MODE  sync: $SYNC"
+    echo "driver pedido: $MODE  sync: $SYNC  camara: $CAMERA"
     echo "max frames: ${AETHERVK_MAX_FRAMES:-sin limite}"
     echo "macOS: $(sw_vers -productVersion 2>/dev/null)"
     echo "git HEAD: $(git -C "$REPO" rev-parse HEAD 2>/dev/null)"

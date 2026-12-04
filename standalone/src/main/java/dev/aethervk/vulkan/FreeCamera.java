@@ -2,6 +2,7 @@ package dev.aethervk.vulkan;
 
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
+import org.lwjgl.glfw.GLFW;
 import org.slf4j.Logger;
 
 /**
@@ -11,8 +12,12 @@ import org.slf4j.Logger;
  * (mouse down = look down). Pitch is clamped to +-89 degrees. Movement is horizontal relative to
  * yaw (pitch does not tilt WASD), and up/down moves along world Y.
  *
- * Step 2 of P3: only the optional autopilot (AETHERVK_CAMERA_AUTOPILOT=1) drives the camera, so a
- * run can be checked from the log without touching the keyboard. Real input comes in step 3.
+ * Controls: WASD move, Space up, Left Shift down, Left Ctrl x3 speed. The mouse looks around once
+ * captured: click the window to capture it (cursor hidden, raw motion when supported), Esc to
+ * release it. Keys are polled once per frame; no GLFW callbacks are installed.
+ *
+ * AETHERVK_CAMERA_AUTOPILOT=1 replaces the keyboard and mouse with a fixed script and logs the
+ * position every second, so a run can be checked from the log alone.
  */
 public final class FreeCamera {
     public static final float BASE_SPEED = 5.0f;          // world units per second
@@ -28,6 +33,13 @@ public final class FreeCamera {
     private static final Vector3f position = new Vector3f(0.0f, 12.0f, 34.0f);
     private static float yaw = 0.0f;     // degrees
     private static float pitch = 20.0f;  // degrees; matches the step 1 view of the grid
+
+    private static boolean captured = false;
+    private static double lastCursorX;
+    private static double lastCursorY;
+    private static boolean escapeWasDown = false;
+    private static boolean clickWasDown = false;
+    private static boolean hintLogged = false;
 
     private static long lastNanos = 0L;
     private static float elapsed = 0.0f;
@@ -48,7 +60,7 @@ public final class FreeCamera {
         long now = System.nanoTime();
         float dt = lastNanos == 0L ? 0.0f : Math.min((now - lastNanos) / 1_000_000_000.0f, MAX_DT);
         lastNanos = now;
-        Input input = AUTOPILOT ? autopilotInput(elapsed, dt) : Input.NONE;
+        Input input = AUTOPILOT ? autopilotInput(elapsed, dt) : readInput(VulkanBootstrap.window(), logger);
         update(input, dt);
         elapsed += dt;
         if (AUTOPILOT && elapsed >= nextLog) {
@@ -88,6 +100,63 @@ public final class FreeCamera {
                 .rotateX((float) Math.toRadians(pitch))
                 .rotateY((float) Math.toRadians(yaw))
                 .translate(-position.x, -position.y, -position.z);
+    }
+
+    /** Polls GLFW: Esc/click toggle mouse capture (on the press edge), WASD/Space/Shift/Ctrl, cursor delta. */
+    private static Input readInput(long window, Logger logger) {
+        if (window == 0L) {
+            return Input.NONE;
+        }
+        if (!hintLogged) {
+            logger.info("[AetherVK] Camera controls: click the window to capture the mouse, Esc to release; "
+                    + "WASD move, Space up, Left Shift down, Left Ctrl x3 speed.");
+            hintLogged = true;
+        }
+        boolean escapeDown = GLFW.glfwGetKey(window, GLFW.GLFW_KEY_ESCAPE) == GLFW.GLFW_PRESS;
+        if (escapeDown && !escapeWasDown && captured) {
+            GLFW.glfwSetInputMode(window, GLFW.GLFW_CURSOR, GLFW.GLFW_CURSOR_NORMAL);
+            captured = false;
+            logger.info("[AetherVK] Camera: mouse released.");
+        }
+        escapeWasDown = escapeDown;
+
+        boolean clickDown = GLFW.glfwGetMouseButton(window, GLFW.GLFW_MOUSE_BUTTON_LEFT) == GLFW.GLFW_PRESS;
+        if (clickDown && !clickWasDown && !captured) {
+            GLFW.glfwSetInputMode(window, GLFW.GLFW_CURSOR, GLFW.GLFW_CURSOR_DISABLED);
+            boolean raw = GLFW.glfwRawMouseMotionSupported();
+            if (raw) {
+                GLFW.glfwSetInputMode(window, GLFW.GLFW_RAW_MOUSE_MOTION, GLFW.GLFW_TRUE);
+            }
+            double[] x = new double[1];
+            double[] y = new double[1];
+            GLFW.glfwGetCursorPos(window, x, y);
+            lastCursorX = x[0]; // start the delta here so capturing does not jump the view
+            lastCursorY = y[0];
+            captured = true;
+            logger.info("[AetherVK] Camera: mouse captured (raw motion: {}).", raw);
+        }
+        clickWasDown = clickDown;
+
+        float mouseDx = 0.0f;
+        float mouseDy = 0.0f;
+        if (captured) {
+            double[] x = new double[1];
+            double[] y = new double[1];
+            GLFW.glfwGetCursorPos(window, x, y);
+            mouseDx = (float) (x[0] - lastCursorX);
+            mouseDy = (float) (y[0] - lastCursorY);
+            lastCursorX = x[0];
+            lastCursorY = y[0];
+        }
+        int forward = key(window, GLFW.GLFW_KEY_W) - key(window, GLFW.GLFW_KEY_S);
+        int right = key(window, GLFW.GLFW_KEY_D) - key(window, GLFW.GLFW_KEY_A);
+        int up = key(window, GLFW.GLFW_KEY_SPACE) - key(window, GLFW.GLFW_KEY_LEFT_SHIFT);
+        boolean fast = key(window, GLFW.GLFW_KEY_LEFT_CONTROL) == 1;
+        return new Input(forward, right, up, fast, mouseDx, mouseDy);
+    }
+
+    private static int key(long window, int key) {
+        return GLFW.glfwGetKey(window, key) == GLFW.GLFW_PRESS ? 1 : 0;
     }
 
     /** Fixed script, 2 s per phase, repeated: forward, strafe right, turn right, rise, fast forward, look up. */

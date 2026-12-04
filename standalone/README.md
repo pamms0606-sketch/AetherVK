@@ -22,3 +22,14 @@ Para repetir automáticamente dos resizes y alternar entre los formatos BGRA sRG
     bash run.sh --driver moltenvk --sync --max-frames 500 --resize-test
 
 `--resize-test` es solo una opción de verificación; las ejecuciones normales conservan el tamaño y el formato seleccionados por el driver. Mientras dura el formato UNORM (44), el cubo y el fondo se ven más oscuros: es lo esperado, porque en ese formato los colores se presentan sin la conversión sRGB.
+
+## Cámara libre (P3)
+
+    bash run.sh --driver kosmickrisp --camera
+
+Dibuja una cuadrícula de 16x16 cubos (256 instancias, con columnas más altas en las esquinas) y una cámara libre:
+
+- Haz clic en la ventana para capturar el ratón y mirar alrededor; Esc lo suelta.
+- WASD mueve en horizontal según hacia dónde miras, Espacio sube, Shift izquierdo baja y Ctrl izquierdo multiplica la velocidad por 3 (5 unidades/s normal).
+
+`--camera --autopilot` sustituye teclado y ratón por un recorrido fijo y escribe la posición en el log cada segundo, para comprobarlo sin tocar nada. Sin `--camera` se ve el cubo giratorio de siempre.

@@ -69,6 +69,11 @@ public final class VulkanBootstrap {
 
     private VulkanBootstrap() {}
 
+    /** The GLFW test window, or 0 when it does not exist (FreeCamera reads keyboard and mouse from it). */
+    static long window() {
+        return context.window;
+    }
+
     public static void initialize(Logger logger) {
         if (!STARTED.compareAndSet(false, true)) {
             return;

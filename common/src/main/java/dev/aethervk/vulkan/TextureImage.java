@@ -17,6 +17,10 @@ final class TextureImage {
             || Boolean.getBoolean("aethervk.captureMinecraftFrame");
     private static final long UPDATE_FENCE_TIMEOUT_NANOS = Math.max(1L,
             Long.getLong("aethervk.textureUploadFenceTimeoutNanos", 250_000_000L));
+    // Bridge capture size (the mod sets it through MinecraftFrameCapture.configureSize; 640x360 is the
+    // capture default). The cube test texture is always 16x16.
+    private static int previewWidth = 640;
+    private static int previewHeight = 360;
     // Set in create(): the bridge capture size, or a 16x16 test texture for the cube.
     private static int texWidth = 16;
     private static int texHeight = 16;
@@ -49,6 +53,12 @@ final class TextureImage {
         FORMAT = bgra ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_R8G8B8A8_SRGB;
     }
 
+    /** Mod only: size of the Minecraft preview texture. Call before create(). */
+    static void configurePreviewSize(int width, int height) {
+        previewWidth = width;
+        previewHeight = height;
+    }
+
     static long image() {
         return image;
     }
@@ -67,17 +77,9 @@ final class TextureImage {
         }
     }
 
-    private static int findMemoryType(VkPhysicalDeviceMemoryProperties props, int typeBits, int wanted) {
-        for (int i = 0; i < props.memoryTypeCount(); i++) {
-            if ((typeBits & (1 << i)) != 0 && (props.memoryTypes(i).propertyFlags() & wanted) == wanted) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
     private static byte[] generatePixels() {
         byte[] px = new byte[pixelBytes];
+        Random random = new Random(42);
         for (int y = 0; y < texHeight; y++) {
             for (int x = 0; x < texWidth; x++) {
                 int i = (y * texWidth + x) * 4;
@@ -87,7 +89,6 @@ final class TextureImage {
                     px[i + 1] = (byte) (checker ? 24 : 8);
                     px[i + 2] = (byte) (checker ? 20 : 4);
                 } else {
-                    Random random = PIXEL_RANDOM;
                     int base = 90 + random.nextInt(40);
                     int red = base + 30;
                     int green = base;
@@ -112,15 +113,13 @@ final class TextureImage {
         return px;
     }
 
-    private static final Random PIXEL_RANDOM = new Random(42);
-
     private static int clamp(int value) {
         return Math.max(0, Math.min(255, value));
     }
 
     static void create(VkDevice device, VkPhysicalDevice physical, VkQueue queue, int queueFamily) {
-        texWidth = MINECRAFT_PREVIEW_ENABLED ? MinecraftFrameCapture.width() : 16;
-        texHeight = MINECRAFT_PREVIEW_ENABLED ? MinecraftFrameCapture.height() : 16;
+        texWidth = MINECRAFT_PREVIEW_ENABLED ? previewWidth : 16;
+        texHeight = MINECRAFT_PREVIEW_ENABLED ? previewHeight : 16;
         pixelBytes = Math.multiplyExact(Math.multiplyExact(texWidth, texHeight), 4);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             byte[] pixels = generatePixels();
@@ -144,7 +143,7 @@ final class TextureImage {
 
             VkMemoryRequirements bufReq = VkMemoryRequirements.malloc(stack);
             vkGetBufferMemoryRequirements(device, stagingBuffer, bufReq);
-            int stagingType = findMemoryType(props, bufReq.memoryTypeBits(),
+            int stagingType = MemoryTypeSelector.find(props, bufReq.memoryTypeBits(),
                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
             if (stagingType < 0) {
                 throw new IllegalStateException("No host-visible memory type for the staging buffer.");
@@ -179,9 +178,9 @@ final class TextureImage {
 
             VkMemoryRequirements imgReq = VkMemoryRequirements.malloc(stack);
             vkGetImageMemoryRequirements(device, image, imgReq);
-            int imageType = findMemoryType(props, imgReq.memoryTypeBits(), VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            int imageType = MemoryTypeSelector.find(props, imgReq.memoryTypeBits(), VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
             if (imageType < 0) {
-                imageType = findMemoryType(props, imgReq.memoryTypeBits(), 0);
+                imageType = MemoryTypeSelector.find(props, imgReq.memoryTypeBits(), 0);
             }
             if (imageType < 0) {
                 throw new IllegalStateException("No memory type for the texture image.");
@@ -334,7 +333,7 @@ final class TextureImage {
             updateBuffers[frame] = out.get(0);
             VkMemoryRequirements requirements = VkMemoryRequirements.malloc(stack);
             vkGetBufferMemoryRequirements(device, updateBuffers[frame], requirements);
-            int memoryType = findMemoryType(properties, requirements.memoryTypeBits(),
+            int memoryType = MemoryTypeSelector.find(properties, requirements.memoryTypeBits(),
                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
             if (memoryType < 0) {
                 throw new IllegalStateException("No host-visible coherent memory for the frame upload buffer.");
@@ -441,11 +440,19 @@ final class TextureImage {
         }
     }
 
+    /** Standalone test: same cleanup without log lines. */
+    static void destroy(VkDevice device) {
+        destroy(device, null);
+    }
+
+    /** logger may be null (no cleanup log lines). */
     static void destroy(VkDevice device, Logger logger) {
         if (device == null) {
             return;
         }
-        logger.info("[AetherVK] Destroying TextureImage resources.");
+        if (logger != null) {
+            logger.info("[AetherVK] Destroying TextureImage resources.");
+        }
         if (sampler != 0L) {
             vkDestroySampler(device, sampler, null);
             sampler = 0L;
@@ -479,7 +486,9 @@ final class TextureImage {
         updateCommandPools = new long[0];
         updateFences = new long[0];
         updateCommandBuffers = new VkCommandBuffer[0];
-        logger.info("[AetherVK] TextureImage resources destroyed.");
+        if (logger != null) {
+            logger.info("[AetherVK] TextureImage resources destroyed.");
+        }
         if (view != 0L) {
             vkDestroyImageView(device, view, null);
             view = 0L;

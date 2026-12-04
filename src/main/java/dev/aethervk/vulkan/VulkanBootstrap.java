@@ -112,6 +112,8 @@ public final class VulkanBootstrap {
     private VulkanBootstrap() {}
 
     public static void initialize(Logger logger) {
+        // Shared TrianglePipeline (common/): the mod can also load a user shader from Minecraft's config folder.
+        FragmentShaders.setSource(ShaderBinaryLoader::loadFragment);
         if (!STARTED.compareAndSet(false, true)) {
             return;
         }

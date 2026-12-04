@@ -33,6 +33,9 @@ dependencies {
     runtimeOnly 'org.slf4j:slf4j-simple:2.0.16'
 }
 
+// Vulkan classes shared with the mod (TrianglePipeline, TextureImage, DepthBuffer, ...).
+sourceSets.main.java.srcDir '../common/src/main/java'
+
 application {
     mainClass = 'dev.aethervk.standalone.Main'
     // GLFW on macOS must run on the first thread.

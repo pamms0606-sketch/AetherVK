@@ -1,8 +1,11 @@
 # AetherVK standalone
 
-El mismo cubo de prueba Vulkan, en una aplicación GLFW separada de Minecraft. Este subproyecto mantiene una copia
-aislada del backend para probar sus componentes: `VulkanContext`, `Swapchain`, `FrameContext`, `Renderer` y
-`MemoryTypeSelector`. Sus cambios no alteran automáticamente las clases del mod principal.
+El mismo cubo de prueba Vulkan, en una aplicación GLFW separada de Minecraft.
+
+- Código compartido con el mod, en `../common/src/main/java`: `TrianglePipeline`, `TextureImage`, `DepthBuffer`,
+  `MemoryTypeSelector` y `FragmentShaders`. Un cambio ahí afecta a los dos proyectos; prueba ambos.
+- Código propio del standalone (`src/main/java`): `VulkanBootstrap` con su refactor (`VulkanContext`, `Swapchain`,
+  `FrameContext`, `Renderer`) y `Main`. El mod tiene su propio `VulkanBootstrap` con el puente de Minecraft.
 
     bash run.sh --driver kosmickrisp
     bash run.sh --driver moltenvk

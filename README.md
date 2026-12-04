@@ -71,6 +71,12 @@ gradle runClient
 
 Use a clean NeoForge 1.21.1 profile for initial testing. Read `latest.log` and search for `[AetherVK]`. A separate window titled "AetherVK Vulkan Test" should appear next to Minecraft. It shows a rotating textured cube, or the processed image with `-Daethervk.captureMinecraftFrame=true`. With `-Daethervk.showProcessedMinecraftFrame=true` the window stays hidden and the processed image appears in Minecraft itself.
 
+## Source layout
+
+- `src/main/java`: the NeoForge mod (entry point, Minecraft bridge, its `VulkanBootstrap`).
+- `common/src/main/java`: Vulkan classes shared by the mod and the standalone test (`TrianglePipeline`, `TextureImage`, `DepthBuffer`, `MemoryTypeSelector`, `FragmentShaders`). Both builds compile this folder.
+- `standalone/`: the same textured cube as a plain GLFW app outside Minecraft, with its own `VulkanBootstrap`.
+
 ## Shaders
 
 The triangle shaders live in `src/main/resources/assets/aethervk/shaders/`. The compiled `.spv` files are committed. To rebuild them after editing the GLSL, install the Vulkan SDK and run `glslc triangle.vert -o triangle.vert.spv` (and the same for `triangle.frag`).

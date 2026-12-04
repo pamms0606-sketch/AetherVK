@@ -68,6 +68,7 @@ public final class MinecraftFrameCapture {
         captureWidth = width;
         captureHeight = height;
         byteCount = Math.multiplyExact(Math.multiplyExact(width, height), 4);
+        TextureImage.configurePreviewSize(width, height);
     }
 
     public static int width() { return captureWidth; }

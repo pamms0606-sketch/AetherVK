@@ -144,14 +144,7 @@ final class TrianglePipeline {
         vkGetPhysicalDeviceMemoryProperties(physicalDevice, props);
 
         int wanted = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        int typeIndex = -1;
-        for (int i = 0; i < props.memoryTypeCount(); i++) {
-            if ((req.memoryTypeBits() & (1 << i)) != 0
-                    && (props.memoryTypes(i).propertyFlags() & wanted) == wanted) {
-                typeIndex = i;
-                break;
-            }
-        }
+        int typeIndex = MemoryTypeSelector.find(props, req.memoryTypeBits(), wanted);
         if (typeIndex < 0) {
             throw new IllegalStateException("No host-visible memory type found for the vertex buffer.");
         }
@@ -197,14 +190,7 @@ final class TrianglePipeline {
         vkGetPhysicalDeviceMemoryProperties(physicalDevice, props);
 
         int wanted = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        int typeIndex = -1;
-        for (int i = 0; i < props.memoryTypeCount(); i++) {
-            if ((req.memoryTypeBits() & (1 << i)) != 0
-                    && (props.memoryTypes(i).propertyFlags() & wanted) == wanted) {
-                typeIndex = i;
-                break;
-            }
-        }
+        int typeIndex = MemoryTypeSelector.find(props, req.memoryTypeBits(), wanted);
         if (typeIndex < 0) {
             throw new IllegalStateException("No host-visible memory type found for the uniform buffer.");
         }
@@ -314,14 +300,7 @@ final class TrianglePipeline {
         vkGetPhysicalDeviceMemoryProperties(physicalDevice, props);
 
         int wanted = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        int typeIndex = -1;
-        for (int i = 0; i < props.memoryTypeCount(); i++) {
-            if ((req.memoryTypeBits() & (1 << i)) != 0
-                    && (props.memoryTypes(i).propertyFlags() & wanted) == wanted) {
-                typeIndex = i;
-                break;
-            }
-        }
+        int typeIndex = MemoryTypeSelector.find(props, req.memoryTypeBits(), wanted);
         if (typeIndex < 0) {
             throw new IllegalStateException("No host-visible memory type found for the index buffer.");
         }
@@ -364,7 +343,7 @@ final class TrianglePipeline {
             logger.info("[AetherVK] Vertex buffer created ({} vertices).", VERTICES.length / FLOATS_PER_VERTEX);
 
             long vert = createShaderModule(device, stack, "/assets/aethervk/shaders/triangle.vert.spv");
-            ShaderBinaryLoader.LoadedFragment loadedFragment = ShaderBinaryLoader.loadFragment(logger);
+            FragmentShaders.Loaded loadedFragment = FragmentShaders.load(logger);
             byte[] fragmentCode = loadedFragment.code();
             long frag;
             try {
@@ -374,8 +353,8 @@ final class TrianglePipeline {
                     throw customModuleError;
                 }
                 logger.warn("[AetherVK] Vulkan rejected the custom fragment module; retrying with the bundled shader.", customModuleError);
-                fragmentCode = ShaderBinaryLoader.bundledFragment(logger);
-                loadedFragment = new ShaderBinaryLoader.LoadedFragment(fragmentCode, false);
+                fragmentCode = FragmentShaders.bundled(logger);
+                loadedFragment = new FragmentShaders.Loaded(fragmentCode, false);
                 frag = createShaderModule(device, stack, fragmentCode, "bundled fragment shader");
             }
 
@@ -496,8 +475,8 @@ final class TrianglePipeline {
                     vkDestroyPipeline(device, out.get(0), null);
                 }
                 vkDestroyShaderModule(device, frag, null);
-                fragmentCode = ShaderBinaryLoader.bundledFragment(logger);
-                loadedFragment = new ShaderBinaryLoader.LoadedFragment(fragmentCode, false);
+                fragmentCode = FragmentShaders.bundled(logger);
+                loadedFragment = new FragmentShaders.Loaded(fragmentCode, false);
                 frag = createShaderModule(device, stack, fragmentCode, "bundled fragment shader");
                 stages.get(1).module(frag);
                 out.put(0, VK_NULL_HANDLE);
@@ -520,6 +499,12 @@ final class TrianglePipeline {
         record(commandBuffer, 0.0f);
     }
 
+    /** Standalone test: same cleanup without log lines. */
+    static void destroy(org.lwjgl.vulkan.VkDevice device) {
+        destroy(device, null);
+    }
+
+    /** logger may be null (no cleanup log lines). */
     static void destroy(org.lwjgl.vulkan.VkDevice device, Logger logger) {
         if (device == null) {
             return;

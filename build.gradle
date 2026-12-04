@@ -40,6 +40,9 @@ if (osName.contains('mac')) {
 // Without this, installing the jar outside `gradle runClient` crashes with NoClassDefFoundError.
 jarJar.enable()
 
+// Vulkan classes shared with the standalone test (standalone/ compiles the same folder).
+sourceSets.main.java.srcDir 'common/src/main/java'
+
 dependencies {
     implementation "net.neoforged:neoforge:${neo_version}"
     implementation "org.lwjgl:lwjgl-vulkan:${lwjglVersion}"

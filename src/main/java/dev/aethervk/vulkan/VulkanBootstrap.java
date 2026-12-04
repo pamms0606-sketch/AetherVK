@@ -1283,13 +1283,22 @@ dependency.get(0)
         if (seconds < stepAt[windowTestStep]) {
             return;
         }
+        String[] names = {"resize to 800x450", "minimize", "restore", "resize to 960x540"};
+        // Bridge mode keeps the test window hidden. On macOS, minimize/restore would make it visible and
+        // steal focus from Minecraft (which then pauses), so only the size changes are exercised there.
+        boolean hiddenWindow = SHOW_PROCESSED_FRAME && (windowTestStep == 1 || windowTestStep == 2);
+        if (hiddenWindow) {
+            logger.info("[AetherVK] Window test step {}: {} skipped (test window is hidden in bridge mode).",
+                    windowTestStep + 1, names[windowTestStep]);
+            windowTestStep++;
+            return;
+        }
         switch (windowTestStep) {
             case 0 -> GLFW.glfwSetWindowSize(testWindow, 800, 450);
             case 1 -> GLFW.glfwIconifyWindow(testWindow);
             case 2 -> GLFW.glfwRestoreWindow(testWindow);
             default -> GLFW.glfwSetWindowSize(testWindow, 960, 540);
         }
-        String[] names = {"resize to 800x450", "minimize", "restore", "resize to 960x540"};
         logger.info("[AetherVK] Window test step {}: {}.", windowTestStep + 1, names[windowTestStep]);
         windowTestStep++;
     }

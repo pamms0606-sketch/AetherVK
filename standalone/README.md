@@ -21,4 +21,4 @@ Para repetir automáticamente dos resizes y alternar entre los formatos BGRA sRG
     bash run.sh --driver kosmickrisp --sync --max-frames 500 --resize-test
     bash run.sh --driver moltenvk --sync --max-frames 500 --resize-test
 
-`--resize-test` es solo una opción de verificación; las ejecuciones normales conservan el tamaño y el formato seleccionados por el driver.
+`--resize-test` es solo una opción de verificación; las ejecuciones normales conservan el tamaño y el formato seleccionados por el driver. Mientras dura el formato UNORM (44), el cubo y el fondo se ven más oscuros: es lo esperado, porque en ese formato los colores se presentan sin la conversión sRGB.

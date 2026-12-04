@@ -110,6 +110,14 @@ final class TextureImage {
                 px[i + 3] = (byte) 255;
             }
         }
+        if (FORMAT == VK_FORMAT_B8G8R8A8_SRGB) {
+            // GPU interop texture is BGRA: store the same placeholder colors in BGRA byte order.
+            for (int i = 0; i < px.length; i += 4) {
+                byte red = px[i];
+                px[i] = px[i + 2];
+                px[i + 2] = red;
+            }
+        }
         return px;
     }
 

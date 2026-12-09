@@ -66,8 +66,74 @@ public final class VulkanBootstrap {
     private static final int MAX_FRAMES_IN_FLIGHT = TrianglePipeline.FRAMES;
     /** P3: free camera over a grid of cubes (run.sh --camera). Off: the original rotating cube. */
     static final boolean CAMERA_MODE = "1".equals(System.getenv("AETHERVK_CAMERA"));
+    /** Cubes per side in camera mode (AETHERVK_GRID, 1..2048, default 16). */
+    static final int GRID_SIZE = readGridSize();
+    /** AETHERVK_NO_VSYNC=1: prefer IMMEDIATE, then MAILBOX, instead of FIFO (for frame-time measurements). */
+    private static final boolean NO_VSYNC = "1".equals(System.getenv("AETHERVK_NO_VSYNC"));
+    private static boolean presentModeLogged = false;
 
     private VulkanBootstrap() {}
+
+    /** Cubes drawn in camera mode. A method, not a constant: Renderer is initialized before GRID_SIZE. */
+    static int gridInstances() {
+        return GRID_SIZE * GRID_SIZE;
+    }
+
+    private static int readGridSize() {
+        String value = System.getenv("AETHERVK_GRID");
+        if (value == null || value.isBlank()) {
+            return 16;
+        }
+        try {
+            int size = Integer.parseInt(value.trim());
+            if (size >= 1 && size <= 2048) {
+                return size;
+            }
+        } catch (NumberFormatException ignored) {
+            // Fall through to the error below.
+        }
+        throw new IllegalArgumentException("AETHERVK_GRID must be an integer from 1 to 2048; got '" + value + "'.");
+    }
+
+    /** FIFO unless AETHERVK_NO_VSYNC=1 asks for IMMEDIATE (or MAILBOX) and the surface supports it. */
+    private static int choosePresentMode(Logger logger, MemoryStack stack) {
+        if (!NO_VSYNC) {
+            return KHRSurface.VK_PRESENT_MODE_FIFO_KHR;
+        }
+        IntBuffer count = stack.mallocInt(1);
+        checkVk(KHRSurface.vkGetPhysicalDeviceSurfacePresentModesKHR(context.physicalDevice, context.surface, count, null),
+                "vkGetPhysicalDeviceSurfacePresentModesKHR(count)");
+        IntBuffer modes = stack.mallocInt(count.get(0));
+        checkVk(KHRSurface.vkGetPhysicalDeviceSurfacePresentModesKHR(context.physicalDevice, context.surface, count, modes),
+                "vkGetPhysicalDeviceSurfacePresentModesKHR");
+        boolean immediate = false;
+        boolean mailbox = false;
+        StringBuilder names = new StringBuilder();
+        for (int i = 0; i < count.get(0); i++) {
+            int mode = modes.get(i);
+            immediate |= mode == KHRSurface.VK_PRESENT_MODE_IMMEDIATE_KHR;
+            mailbox |= mode == KHRSurface.VK_PRESENT_MODE_MAILBOX_KHR;
+            names.append(names.length() == 0 ? "" : ", ").append(presentModeName(mode));
+        }
+        int chosen = immediate ? KHRSurface.VK_PRESENT_MODE_IMMEDIATE_KHR
+                : mailbox ? KHRSurface.VK_PRESENT_MODE_MAILBOX_KHR
+                : KHRSurface.VK_PRESENT_MODE_FIFO_KHR;
+        if (!presentModeLogged) {
+            logger.info("[AetherVK] No-vsync requested: surface present modes [{}]; using {}.", names, presentModeName(chosen));
+            presentModeLogged = true;
+        }
+        return chosen;
+    }
+
+    private static String presentModeName(int mode) {
+        return switch (mode) {
+            case KHRSurface.VK_PRESENT_MODE_IMMEDIATE_KHR -> "IMMEDIATE";
+            case KHRSurface.VK_PRESENT_MODE_MAILBOX_KHR -> "MAILBOX";
+            case KHRSurface.VK_PRESENT_MODE_FIFO_KHR -> "FIFO";
+            case KHRSurface.VK_PRESENT_MODE_FIFO_RELAXED_KHR -> "FIFO_RELAXED";
+            default -> "mode " + mode;
+        };
+    }
 
     /** The GLFW test window, or 0 when it does not exist (FreeCamera reads keyboard and mouse from it). */
     static long window() {
@@ -80,7 +146,8 @@ public final class VulkanBootstrap {
         }
         if (CAMERA_MODE) {
             TrianglePipeline.setVertexResource("/assets/aethervk/shaders/grid.vert.spv");
-            logger.info("[AetherVK] Camera mode: {} cubes on a {}x{} grid.", Renderer.GRID_INSTANCES, 16, 16);
+            TrianglePipeline.setVertexConstant(GRID_SIZE);
+            logger.info("[AetherVK] Camera mode: {} cubes on a {}x{} grid.", gridInstances(), GRID_SIZE, GRID_SIZE);
         }
 
         try {
@@ -509,7 +576,7 @@ logger.info("[AetherVK] GLFW Vulkan surface extensions enabled.");
                         .imageSharingMode(VK_SHARING_MODE_EXCLUSIVE)
                         .preTransform(capabilities.currentTransform())
                         .compositeAlpha(compositeAlpha)
-                        .presentMode(KHRSurface.VK_PRESENT_MODE_FIFO_KHR)
+                        .presentMode(choosePresentMode(logger, stack))
                         .clipped(true)
                         .oldSwapchain(VK_NULL_HANDLE);
 

@@ -18,6 +18,11 @@ public final class Main {
             return;
         }
         boolean resizeTest = "1".equals(System.getenv("AETHERVK_RESIZE_TEST"));
+        long maxSeconds = readPositiveEnv("AETHERVK_MAX_SECONDS", logger);
+        if (maxSeconds < 0) {
+            return;
+        }
+        FrameStats stats = "1".equals(System.getenv("AETHERVK_CAMERA")) ? new FrameStats() : null;
         GLFWErrorCallback errorCallback = GLFWErrorCallback.createPrint(System.err);
         GLFW.glfwSetErrorCallback(errorCallback);
         if (!GLFW.glfwInit()) {
@@ -29,7 +34,9 @@ public final class Main {
             VulkanBootstrap.initialize(logger);
             long drawnFrames = 0;
             long lastFrameNanos = 0L;
-            while (VulkanBootstrap.isRunning() && (maxFrames == 0 || drawnFrames < maxFrames)) {
+            long deadline = maxSeconds > 0 ? System.nanoTime() + maxSeconds * 1_000_000_000L : Long.MAX_VALUE;
+            while (VulkanBootstrap.isRunning() && (maxFrames == 0 || drawnFrames < maxFrames)
+                    && System.nanoTime() < deadline) {
                 GLFW.glfwPollEvents();
                 FreeCamera.tick(logger);
                 if (VulkanBootstrap.drawFrame(logger)) {
@@ -39,6 +46,9 @@ public final class Main {
                     if (lastFrameNanos != 0L && now - lastFrameNanos >= 100_000_000L) {
                         logger.info("[AetherVK] Frame stall: {} ms before frame {}.",
                                 (now - lastFrameNanos) / 1_000_000L, drawnFrames);
+                    }
+                    if (stats != null) {
+                        stats.frame(now, logger);
                     }
                     lastFrameNanos = now;
                     if (resizeTest && drawnFrames == 120) {
@@ -50,6 +60,12 @@ public final class Main {
                     }
                 }
             }
+            if (stats != null) {
+                stats.summary(logger);
+            }
+            if (maxSeconds > 0 && System.nanoTime() >= deadline) {
+                logger.info("[AetherVK] Reached --seconds={} ({} frames drawn); shutting down.", maxSeconds, drawnFrames);
+            }
             if (maxFrames > 0 && drawnFrames == maxFrames) {
                 logger.info("[AetherVK] Reached --max-frames={} drawn frames; shutting down.", maxFrames);
             }
@@ -58,6 +74,24 @@ public final class Main {
             GLFW.glfwTerminate();
             errorCallback.free();
         }
+    }
+
+    /** 0 when unset, the value when it is a positive integer, -1 (after logging) when it is invalid. */
+    private static long readPositiveEnv(String name, Logger logger) {
+        String value = System.getenv(name);
+        if (value == null || value.isBlank()) {
+            return 0;
+        }
+        try {
+            long parsed = Long.parseLong(value.trim());
+            if (parsed > 0) {
+                return parsed;
+            }
+        } catch (NumberFormatException ignored) {
+            // Report below.
+        }
+        logger.error("[AetherVK] {} must be a positive integer; got '{}'.", name, value);
+        return -1;
     }
 
     private static long readMaxFrames(Logger logger) {

@@ -1,8 +1,8 @@
 #!/bin/bash
-# Uso: bash run.sh --driver kosmickrisp|moltenvk|lwjgl [--sync] [--max-frames N] [--seconds N] [--seconds N] [--resize-test] [--camera [--autopilot] [--grid N] [--no-vsync]]
+# Uso: bash run.sh --driver kosmickrisp|moltenvk|lwjgl [--sync] [--max-frames N] [--seconds N] [--resize-test] [--camera [--autopilot] [--grid N] [--no-vsync]]
 # Compila los shaders, abre el cubo con el driver elegido y guarda el log en logs/.
 cd "$(dirname "$0")"
-SDK="${AETHERVK_SDK:-/Users/montachana/VulkanSDK/1.4.363.1/macOS}"
+SDK="${AETHERVK_SDK:-$HOME/VulkanSDK/1.4.363.1/macOS}"
 MODE=""
 SYNC=0
 MAX_FRAMES=""
@@ -43,7 +43,7 @@ case "$MODE" in
     lwjgl)
         unset VULKAN_SDK VK_DRIVER_FILES VK_ICD_FILENAMES ;;
     *)
-        echo "Uso: bash run.sh --driver kosmickrisp|moltenvk|lwjgl [--sync] [--max-frames N] [--resize-test] [--camera [--autopilot] [--grid N] [--no-vsync]]"; exit 2 ;;
+        echo "Uso: bash run.sh --driver kosmickrisp|moltenvk|lwjgl [--sync] [--max-frames N] [--seconds N] [--resize-test] [--camera [--autopilot] [--grid N] [--no-vsync]]"; exit 2 ;;
 esac
 
 if [ -n "$MAX_FRAMES" ]; then

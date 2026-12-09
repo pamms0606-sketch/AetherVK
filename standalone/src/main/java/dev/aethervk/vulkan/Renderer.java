@@ -139,7 +139,11 @@ final class Renderer {
 
             vkCmdBeginRenderPass(cb, renderBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
             if (VulkanBootstrap.CAMERA_MODE) {
-                TrianglePipeline.recordInstanced(cb, frame, FreeCamera.viewProjection(TrianglePipeline.aspect()), VulkanBootstrap.gridInstances());
+                org.joml.Matrix4f viewProj = FreeCamera.viewProjection(TrianglePipeline.aspect());
+                GridCulling culling = VulkanBootstrap.gridCulling();
+                culling.update(viewProj);
+                TrianglePipeline.recordInstanced(cb, frame, viewProj,
+                        culling.firstInstances(), culling.instanceCounts(), culling.drawCount());
             } else {
                 TrianglePipeline.record(cb, (float) ((System.nanoTime() % 6_000_000_000L) / 6_000_000_000.0 * 2.0 * Math.PI), frame);
             }

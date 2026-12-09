@@ -71,12 +71,21 @@ public final class VulkanBootstrap {
     /** AETHERVK_NO_VSYNC=1: prefer IMMEDIATE, then MAILBOX, instead of FIFO (for frame-time measurements). */
     private static final boolean NO_VSYNC = "1".equals(System.getenv("AETHERVK_NO_VSYNC"));
     private static boolean presentModeLogged = false;
+    /** AETHERVK_NO_CULL=1 (run.sh --no-cull): draw every tile, for comparison with culling. */
+    private static final boolean NO_CULL = "1".equals(System.getenv("AETHERVK_NO_CULL"));
+    /** Camera-mode tile culling; created in initialize(), before the first frame is recorded. */
+    private static GridCulling gridCulling;
 
     private VulkanBootstrap() {}
 
-    /** Cubes drawn in camera mode. A method, not a constant: Renderer is initialized before GRID_SIZE. */
-    static int gridInstances() {
-        return GRID_SIZE * GRID_SIZE;
+    static GridCulling gridCulling() {
+        return gridCulling;
+    }
+
+    /** The last frame's culling result for the per-second log, or null outside camera mode. */
+    public static String cullingSummary() {
+        GridCulling culling = gridCulling;
+        return culling == null ? null : culling.summary();
     }
 
     private static int readGridSize() {
@@ -147,7 +156,10 @@ public final class VulkanBootstrap {
         if (CAMERA_MODE) {
             TrianglePipeline.setVertexResource("/assets/aethervk/shaders/grid.vert.spv");
             TrianglePipeline.setVertexConstant(GRID_SIZE);
-            logger.info("[AetherVK] Camera mode: {} cubes on a {}x{} grid.", gridInstances(), GRID_SIZE, GRID_SIZE);
+            gridCulling = new GridCulling(GRID_SIZE, !NO_CULL);
+            logger.info("[AetherVK] Camera mode: {} cubes on a {}x{} grid, {}x{} cubes per tile, culling {}.",
+                    (long) GRID_SIZE * GRID_SIZE, GRID_SIZE, GRID_SIZE, GridCulling.TILE, GridCulling.TILE,
+                    NO_CULL ? "off" : "on");
         }
 
         try {

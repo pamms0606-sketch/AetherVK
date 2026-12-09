@@ -1,5 +1,5 @@
 #!/bin/bash
-# Uso: bash run.sh --driver kosmickrisp|moltenvk|lwjgl [--sync] [--max-frames N] [--seconds N] [--resize-test] [--camera [--autopilot] [--grid N] [--no-vsync]]
+# Uso: bash run.sh --driver kosmickrisp|moltenvk|lwjgl [--sync] [--max-frames N] [--seconds N] [--resize-test] [--camera [--autopilot] [--grid N] [--no-vsync] [--no-cull]]
 # Compila los shaders, abre el cubo con el driver elegido y guarda el log en logs/.
 cd "$(dirname "$0")"
 SDK="${AETHERVK_SDK:-$HOME/VulkanSDK/1.4.363.1/macOS}"
@@ -12,6 +12,7 @@ CAMERA=0
 AUTOPILOT=0
 GRID=""
 NO_VSYNC=0
+NO_CULL=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --driver) MODE="$2"; shift 2 ;;
@@ -20,6 +21,7 @@ while [ $# -gt 0 ]; do
         --camera) CAMERA=1; shift ;;
         --autopilot) AUTOPILOT=1; shift ;;
         --no-vsync) NO_VSYNC=1; shift ;;
+        --no-cull) NO_CULL=1; shift ;;
         --grid)
             if [ $# -lt 2 ]; then echo "Falta N después de --grid"; exit 2; fi
             GRID="$2"; shift 2 ;;
@@ -43,7 +45,7 @@ case "$MODE" in
     lwjgl)
         unset VULKAN_SDK VK_DRIVER_FILES VK_ICD_FILENAMES ;;
     *)
-        echo "Uso: bash run.sh --driver kosmickrisp|moltenvk|lwjgl [--sync] [--max-frames N] [--seconds N] [--resize-test] [--camera [--autopilot] [--grid N] [--no-vsync]]"; exit 2 ;;
+        echo "Uso: bash run.sh --driver kosmickrisp|moltenvk|lwjgl [--sync] [--max-frames N] [--seconds N] [--resize-test] [--camera [--autopilot] [--grid N] [--no-vsync] [--no-cull]]"; exit 2 ;;
 esac
 
 if [ -n "$MAX_FRAMES" ]; then
@@ -84,6 +86,11 @@ if [ "$NO_VSYNC" = 1 ]; then
 else
     unset AETHERVK_NO_VSYNC
 fi
+if [ "$NO_CULL" = 1 ]; then
+    export AETHERVK_NO_CULL=1
+else
+    unset AETHERVK_NO_CULL
+fi
 if [ "$AUTOPILOT" = 1 ]; then
     export AETHERVK_CAMERA_AUTOPILOT=1
 else
@@ -113,12 +120,12 @@ done
 
 mkdir -p logs
 STAMP="$(date +%Y%m%d-%H%M%S)"
-LOG="logs/$STAMP-$MODE$([ "$SYNC" = 1 ] && echo -sync)$([ "$CAMERA" = 1 ] && echo -camera)$([ -n "$GRID" ] && echo "-grid$GRID")$([ "$NO_VSYNC" = 1 ] && echo -novsync).txt"
+LOG="logs/$STAMP-$MODE$([ "$SYNC" = 1 ] && echo -sync)$([ "$CAMERA" = 1 ] && echo -camera)$([ -n "$GRID" ] && echo "-grid$GRID")$([ "$NO_VSYNC" = 1 ] && echo -novsync)$([ "$NO_CULL" = 1 ] && echo -nocull).txt"
 REPO="$(git rev-parse --show-toplevel 2>/dev/null)"
 {
     echo "== AetherVK standalone =="
     echo "fecha: $(date)"
-    echo "driver pedido: $MODE  sync: $SYNC  camara: $CAMERA  autopiloto: $AUTOPILOT  grid: ${GRID:-16}  no-vsync: $NO_VSYNC"
+    echo "driver pedido: $MODE  sync: $SYNC  camara: $CAMERA  autopiloto: $AUTOPILOT  grid: ${GRID:-16}  no-vsync: $NO_VSYNC  no-cull: $NO_CULL"
     echo "max frames: ${AETHERVK_MAX_FRAMES:-sin limite}"
     echo "macOS: $(sw_vers -productVersion 2>/dev/null)"
     echo "git HEAD: $(git -C "$REPO" rev-parse HEAD 2>/dev/null)"

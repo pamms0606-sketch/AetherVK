@@ -586,9 +586,12 @@ final class TrianglePipeline {
     /**
      * Standalone camera mode: draws {@code instances} copies of the cube in one call. The vertex shader
      * places each instance (gl_InstanceIndex); {@code viewProj} goes into the frame's uniform buffer.
+     * One vkCmdDrawIndexed per range: {@code firstInstance[i]} and {@code instanceCount[i]} for
+     * {@code i < ranges}. With no ranges nothing is drawn.
      */
-    static void recordInstanced(VkCommandBuffer commandBuffer, int frame, org.joml.Matrix4f viewProj, int instances) {
-        if (pipeline == 0L || vertexBuffer == 0L || frame < 0 || frame >= FRAMES || instances <= 0) {
+    static void recordInstanced(VkCommandBuffer commandBuffer, int frame, org.joml.Matrix4f viewProj,
+                                int[] firstInstance, int[] instanceCount, int ranges) {
+        if (pipeline == 0L || vertexBuffer == 0L || frame < 0 || frame >= FRAMES || ranges <= 0) {
             return;
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -605,7 +608,9 @@ final class TrianglePipeline {
             viewProj.get(uniformData);
             vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, stack.longs(descriptorSets[frame]), null);
             vkCmdBindIndexBuffer(commandBuffer, indexBuffer, 0L, VK_INDEX_TYPE_UINT16);
-            vkCmdDrawIndexed(commandBuffer, INDEX_COUNT, instances, 0, 0, 0);
+            for (int i = 0; i < ranges; i++) {
+                vkCmdDrawIndexed(commandBuffer, INDEX_COUNT, instanceCount[i], 0, 0, firstInstance[i]);
+            }
         }
     }
 

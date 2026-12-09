@@ -1,5 +1,6 @@
 package dev.aethervk.standalone;
 
+import dev.aethervk.vulkan.VulkanBootstrap;
 import org.slf4j.Logger;
 
 import java.util.Arrays;
@@ -41,10 +42,12 @@ final class FrameStats {
         }
         if (now - windowStart >= SECOND) {
             double seconds = (now - windowStart) / (double) SECOND;
-            logger.info("[AetherVK] Frame stats: {} fps, avg {} ms, max {} ms.",
+            String culling = VulkanBootstrap.cullingSummary();
+            logger.info("[AetherVK] Frame stats: {} fps, avg {} ms, max {} ms{}.",
                     String.format("%.1f", windowFrames / seconds),
                     String.format("%.2f", (now - windowStart) / 1e6 / windowFrames),
-                    String.format("%.2f", windowMax / 1e6));
+                    String.format("%.2f", windowMax / 1e6),
+                    culling == null ? "" : "; " + culling);
             windowStart = now;
             windowFrames = 0;
             windowMax = 0L;
